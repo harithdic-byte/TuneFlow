@@ -2,9 +2,10 @@ name: Build TuneFlow
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'TuneFlow-0.2.0-GitHub-ready(1).zip'
-      - '.github/workflows/build.yml'
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '*.zip'
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,16 +17,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Extract source
-        run: unzip -q 'TuneFlow-0.2.0-GitHub-ready(1).zip' -d .
-      - name: Build mod
-        working-directory: tuneflow
+      - name: Build mod and run core tests
         run: |
           chmod +x ./gradlew
-          ./gradlew build -x test --no-daemon
+          ./gradlew coreTests build -x test --no-daemon
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: TuneFlow-1.21.11-Fabric
-          path: tuneflow/build/libs/*.jar
+          path: build/libs/*.jar
           if-no-files-found: error
