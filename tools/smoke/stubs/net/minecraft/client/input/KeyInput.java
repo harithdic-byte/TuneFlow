@@ -1,0 +1,1 @@
+package net.minecraft.client.input; public record KeyInput(int k){ public int key(){return k;} }

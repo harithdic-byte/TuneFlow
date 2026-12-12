@@ -1,0 +1,1 @@
+package net.minecraft.client.network; import net.minecraft.util.math.BlockPos; public class ClientPlayerEntity { public static float PITCH=-80,YAW=0; public float getPitch(){return PITCH;} public float getYaw(){return YAW;} public BlockPos getBlockPos(){return new BlockPos();} }

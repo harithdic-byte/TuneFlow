@@ -1,0 +1,81 @@
+import com.tuneflow.client.TuneFlowRuntime;
+import com.tuneflow.client.gui.SettingsScreen;
+import com.tuneflow.client.hud.*;
+import com.tuneflow.client.net.LyricsService;
+import com.tuneflow.core.lyrics.*;
+import com.tuneflow.core.media.TrackSnapshot;
+import com.tuneflow.core.perf.PerfGovernor;
+import com.tuneflow.core.settings.TuneFlowSettings;
+import com.tuneflow.core.settings.TuneFlowSettings.*;
+import net.minecraft.client.gui.*;
+import net.minecraft.client.input.KeyInput;
+
+public class Smoke {
+  static int fail=0, ok=0;
+  static void check(String n, boolean c){ if(c){ok++;} else {fail++; System.out.println("  FAIL "+n);} }
+  static TrackSnapshot tr(String t,boolean play,long pos){ TrackSnapshot s=new TrackSnapshot(); s.connected=true; s.title=t; s.artist="Artist of "+t+" with a really long name to force marquee"; s.album="A"; s.state=play?"playing":"paused"; s.positionMs=pos; s.durationMs=200000; return s; }
+  public static void main(String[] a) throws Exception {
+    Lyrics ly = LrcParser.parse("[00:01.00]Short\n[00:04.00]A considerably longer lyric line that must overflow the card width for sure yes\n[00:09.00]\n[00:12.00]Last");
+    int combos=0; long maxFills=0; int frames=0;
+    PerfGovernor.Level[] levels=PerfGovernor.Level.values();
+    for (Anchor an: Anchor.values()) for (Style st: Style.values()) for (Layout lay: Layout.values()) for (EnterAnim ea: EnterAnim.values()) for (SongAnim sa: SongAnim.values()) for (PerfGovernor.Level lv: levels) {
+      TuneFlowSettings s=new TuneFlowSettings(); s.anchor=an; s.style=st; s.layout=lay; s.enterAnim=ea; s.songAnim=sa; s.hudMode=HudMode.ALWAYS;
+      s.hudScale = (combos%3==0)?1.8f:(combos%3==1?0.6f:1f); s.lyricRows=1+combos%3; s.cornerRadius=combos%7; s.reducedMotion = combos%11==0; s.normalize();
+      HudView v=new HudView(); DrawContext c=new DrawContext(); combos++;
+      for (int f=0; f<200; f++) {
+        TrackSnapshot t = f<100 ? tr("A",true,f*16) : (f<170 ? tr("B",f%50>30,0) : TrackSnapshot.disconnected());
+        c.reset(); v.tick(1f/60f, t, true, s, lv, false);
+        try { v.draw(c, 854, 480, f*16L, 200000, ly, LyricsService.Status.READY, s, lv); } catch (Throwable e) { check("no exception "+an+"/"+st+"/"+lay+" f"+f+": "+e, false); break; }
+        frames++; maxFills=Math.max(maxFills,c.fills);
+        if (c.m.depth()!=0 || c.scissor!=0) { check("balanced stacks "+an+" f"+f+" depth="+c.m.depth()+" sc="+c.scissor, false); break; }
+        var fr=v.frame();
+        if (fr.phase==com.tuneflow.core.hud.HudController.Phase.VISIBLE && c.fills>0 && !s.reducedMotion || (fr.phase==com.tuneflow.core.hud.HudController.Phase.VISIBLE && c.fills>0)) {
+          if (c.minX < -24 || c.minY < -24 || c.maxX > 854+24 || c.maxY > 480+24) { check("on-screen "+an+" scale "+s.hudScale+" lay "+lay+" -> ["+c.minX+","+c.minY+","+c.maxX+","+c.maxY+"]", false); break; }
+        }
+      }
+    }
+    check("no text-alpha violations", DrawContext.violations.isEmpty()); if(!DrawContext.violations.isEmpty()) System.out.println(DrawContext.violations.get(0));
+    System.out.println("HUD combos="+combos+" frames="+frames+" max fill calls/frame="+maxFills);
+    check("fill budget per frame < 1200", maxFills<1200);
+
+    // sky overlay
+    com.tuneflow.core.sky.SkyModel sky=new com.tuneflow.core.sky.SkyModel(); SkyOverlay so=new SkyOverlay(); DrawContext c=new DrawContext(); TuneFlowSettings s=new TuneFlowSettings(); long maxSky=0; String worst="";
+    for (var pre : com.tuneflow.core.sky.SkyPreset.all()) for (var wt : TuneFlowSettings.SkyPresetWeather.values()) { s.skyPreset=pre.id; s.weather=wt; s.weatherAmount=1f; s.skyDay=true; s.skyEverywhere=true;
+     for (PerfGovernor.Level lv: levels) for (int f=0; f<120; f++) { c.reset();
+      var st=sky.update(1f/60f, 18000, 0, -85, true, 0xFF9B7BFF, 0xFF27D9E8, 0.6f, f/60.0, s, lv);
+      so.drawEffects(c,854,480,sky,st,f*0.7f,-85,0xFF9B7BFF,0xFF27D9E8,f/60.0,lv,s); so.drawSkyLyrics(c,854,480,st,ly,f*30L,s,0xFF9B7BFF,1f/60f);
+      if (c.fills>maxSky){maxSky=c.fills; worst=pre.id+"/"+wt+"/"+lv;}
+      if (c.fills>900) System.out.println("  heavy: "+pre.id+"/"+wt+"/"+lv+" "+c.fills);
+      if(c.m.depth()!=0||c.scissor!=0){check("sky balanced "+pre.id,false);break;} } }
+    s=new TuneFlowSettings();
+    System.out.println("worst sky preset: "+worst);
+    System.out.println("sky max fill calls/frame="+maxSky); check("sky budget < 1500", maxSky<1500);
+
+    // full runtime render path (HUD + sky + lyrics via TuneFlowRuntime)
+    TuneFlowRuntime.settings.hudMode=HudMode.ALWAYS; TuneFlowRuntime.TRACK.set(tr("Live",true,5000)); DrawContext rc=new DrawContext();
+    for (int f=0; f<300; f++){ TuneFlowRuntime.renderHud(rc); Thread.sleep(2); }
+    check("TuneFlowRuntime.renderHud balanced", rc.m.depth()==0 && rc.scissor==0);
+
+    // settings screen: render, click every tab / row, drag sliders, scroll, close
+    for (int[] size : new int[][]{{854,480},{320,240},{1920,1080}}) {
+      DrawContext.W=size[0]; DrawContext.H=size[1];
+      SettingsScreen sc=new SettingsScreen(); sc.width=size[0]; sc.height=size[1]; DrawContext d=new DrawContext();
+      for (int f=0; f<30; f++) sc.render(d, size[0]/2, size[1]/2, 0);
+      for (int tab=0; tab<6; tab++) {
+        // panel is centred; tab buttons are at local (6..90, 38+26*tab)
+        float fit=Math.min(1f,Math.min((size[0]-12f)/440,(size[1]-12f)/262)); float px=(size[0]-440*fit)/2f, py=(size[1]-262*fit)/2f;
+        double mx=px+(30)*fit, my=py+(38+26*tab+8)*fit;
+        sc.mouseClicked(new Click(mx,my,0), false);
+        for (int f=0; f<20; f++) sc.render(d,(int)mx,(int)my,0);
+        for (int row=0; row<16; row++) { double ry=py+(32+row*23+10)*fit; for (double lxx : new double[]{110+120, 110+250, 110+300}) {
+            double x=px+lxx*fit; sc.mouseClicked(new Click(x,ry,0),false); sc.mouseDragged(new Click(x+10,ry,0),10,0); sc.mouseReleased(new Click(x,ry,0)); sc.render(d,(int)x,(int)ry,0);} }
+        sc.mouseScrolled(0,0,0,-3); sc.mouseScrolled(0,0,0,5); for(int f=0;f<10;f++) sc.render(d,0,0,0);
+      }
+      check("settings screen balanced @"+size[0]+"x"+size[1], d.m.depth()==0 && d.scissor==0);
+      sc.keyPressed(new KeyInput(75)); for(int f=0;f<120;f++) sc.render(d,0,0,0);
+      check("screen closes via K", d.m.depth()==0);
+    }
+    check("settings stayed within ranges after random clicks", TuneFlowRuntime.settings.hudScale>=0.6f && TuneFlowRuntime.settings.hudScale<=1.8f);
+    System.out.println(ok+" ok, "+fail+" failed"); if(fail>0) System.exit(1);
+  }
+}

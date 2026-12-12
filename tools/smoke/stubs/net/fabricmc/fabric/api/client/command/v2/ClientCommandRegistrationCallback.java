@@ -1,0 +1,2 @@
+package net.fabricmc.fabric.api.client.command.v2; import com.mojang.brigadier.CommandDispatcher; import net.minecraft.command.CommandRegistryAccess; import net.fabricmc.fabric.api.event.Event;
+public interface ClientCommandRegistrationCallback { Event<ClientCommandRegistrationCallback> EVENT = new Event<>(); void register(CommandDispatcher<FabricClientCommandSource> d, CommandRegistryAccess r); }

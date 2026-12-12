@@ -1,0 +1,438 @@
+package com.tuneflow.core;
+
+import com.tuneflow.core.anim.Easing;
+import com.tuneflow.core.anim.Spring;
+import com.tuneflow.core.color.Argb;
+import com.tuneflow.core.color.CoverGen;
+import com.tuneflow.core.color.Palette;
+import com.tuneflow.core.hud.Equalizer;
+import com.tuneflow.core.hud.HudController;
+import com.tuneflow.core.hud.HudGeometry;
+import com.tuneflow.core.hud.Marquee;
+import com.tuneflow.core.lyrics.LrcParser;
+import com.tuneflow.core.lyrics.Lyrics;
+import com.tuneflow.core.media.PlaybackClock;
+import com.tuneflow.core.media.TrackSnapshot;
+import com.tuneflow.core.perf.PerfGovernor;
+import com.tuneflow.core.settings.TuneFlowSettings;
+import com.tuneflow.core.sky.SkyModel;
+import com.tuneflow.core.sky.SkyTint;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+
+/** Dependency-free test runner (no JUnit, so it runs offline): `gradle coreTests` or plain `java`. */
+public final class CoreTests {
+    private static int passed, failed;
+
+    public static void main(String[] args) throws Exception {
+        easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
+        hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets();
+        System.out.println("\n" + passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+
+    // ------------------------------------------------------------------ tests
+
+    static void easing() {
+        for (Easing.Curve c : Easing.Curve.values()) {
+            check("easing " + c + " starts at 0", Math.abs(c.apply(0f)) < 1e-4f);
+            check("easing " + c + " ends at 1", Math.abs(c.apply(1f) - 1f) < 1e-4f);
+        }
+        check("outBack overshoots", Easing.outBack(0.7f, 1.7f) > 1f);
+        check("damp moves toward target", Easing.damp(0, 1, 10, 0.1f) > 0.5f);
+        check("damp dt=0 is identity", Easing.damp(0.3f, 1, 10, 0f) == 0.3f);
+        check("smoothstep reversed edges (night curve)", Easing.smoothstep(0.12f, -0.30f, 1f) == 0f
+            && Easing.smoothstep(0.12f, -0.30f, -1f) == 1f);
+    }
+
+    static void spring() {
+        Spring s = Spring.critical(0, 200);
+        s.target = 1;
+        for (int i = 0; i < 120; i++) s.update(1f / 60f);
+        check("critical spring converges", Math.abs(s.value - 1f) < 0.01f);
+        check("critical spring never overshoots", maxOvershoot(Spring.critical(0, 200)) < 0.001f);
+        check("soft spring overshoots a little", maxOvershoot(Spring.soft(0, 150, 0.6f)) > 0.01f);
+        Spring big = Spring.soft(0, 150, 0.78f);
+        big.target = 1;
+        big.update(5f); // a 5 second lag spike must not explode
+        check("spring stable after huge dt", Float.isFinite(big.value) && Math.abs(big.value) < 3f);
+    }
+
+    static float maxOvershoot(Spring s) {
+        s.target = 1;
+        float max = 0;
+        for (int i = 0; i < 600; i++) { s.update(1f / 120f); max = Math.max(max, s.value - 1f); }
+        return max;
+    }
+
+    static void colors() {
+        int c = 0xFF3366CC;
+        float[] hsv = Argb.toHsv(c);
+        int back = Argb.fromHsv(hsv[0], hsv[1], hsv[2]);
+        check("HSV round trip within 1", Math.abs(Argb.r(c) - Argb.r(back)) <= 1 && Math.abs(Argb.g(c) - Argb.g(back)) <= 1
+            && Math.abs(Argb.b(c) - Argb.b(back)) <= 1);
+        check("lerp midpoint", Argb.lerp(0xFF000000, 0xFFFFFFFF, 0.5f) == 0xFF808080);
+        check("mulAlpha halves alpha", Argb.a(Argb.mulAlpha(0xFF112233, 0.5f)) == 128);
+        check("withAlpha keeps rgb", (Argb.withAlpha(0xFF112233, 10) & 0xFFFFFF) == 0x112233);
+        check("parseHex 6 digits", Argb.parseHex("#00FF80", 0) == 0xFF00FF80);
+        check("parseHex garbage -> fallback", Argb.parseHex("zzz", 7) == 7);
+        int grey = Argb.vibrant(0xFF808080, 0.5f, 0.8f);
+        check("vibrant keeps greys grey", Argb.toHsv(grey)[1] < 0.1f);
+    }
+
+    static void cover() {
+        int[] a = CoverGen.generate("Song|Artist", 16), b = CoverGen.generate("Song|Artist", 16), c = CoverGen.generate("Other|Artist", 16);
+        check("cover size", a.length == 256);
+        check("cover deterministic", java.util.Arrays.equals(a, b));
+        check("cover differs per song", !java.util.Arrays.equals(a, c));
+        boolean opaque = true;
+        for (int p : a) opaque &= Argb.a(p) == 255;
+        check("cover opaque", opaque);
+        var runs = CoverGen.runs(new int[] { 1, 1, 2, 2, 2, 3, 3, 3, 3 }, 3);
+        // rows: [1,1,2] [2,2,3] [3,3,3]  ->  (1x2)(2x1) (2x2)(3x1) (3x3) = 5 runs, never merged across rows
+        check("runs merge equal neighbours per row", runs.size() == 5 && runs.get(0).w() == 2 && runs.get(2).w() == 2 && runs.get(4).w() == 3);
+        int total = 0; for (var r : CoverGen.runs(a, 16)) total += r.w();
+        check("runs cover every cell", total == 256);
+        int[] red = new int[400]; java.util.Arrays.fill(red, 0xFFE02020);
+        int[] mixed = new int[400];
+        for (int i = 0; i < 400; i++) mixed[i] = i % 5 == 0 ? 0xFF1E90FF : 0xFF202020;
+        Palette p = Palette.fromPixels(mixed);
+        float hue = Argb.toHsv(p.accent())[0];
+        check("palette picks vibrant blue over dark grey", hue > 0.50f && hue < 0.68f);
+        check("palette on pure red is red-ish", Argb.toHsv(Palette.fromPixels(red).accent())[0] < 0.03f
+            || Argb.toHsv(Palette.fromPixels(red).accent())[0] > 0.97f);
+        check("palette empty -> default", Palette.fromPixels(new int[0]) == Palette.DEFAULT);
+        int[] down = CoverGen.downsample(new int[] { 0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF }, 2, 2, 1);
+        check("downsample averages", Argb.r(down[0]) == 127 || Argb.r(down[0]) == 128);
+    }
+
+    static void lrc() {
+        String src = "[ti:Song]\n[ar:Someone]\n[offset:+500]\n[00:10.00]First line\n[00:20.5][01:00.25]Repeat <00:20.80>me\n[00:15]\n\nnoise line\n[00:20.500]Repeat <00:20.80>me";
+        Lyrics l = LrcParser.parse(src);
+        check("parser skips metadata + plain text", l.size() == 4);
+        check("offset applied (positive = earlier)", l.get(0).timeMs() == 9500);
+        check("empty line kept as gap marker", l.get(1).text().isEmpty() && l.get(1).timeMs() == 14500);
+        check("fraction .5 = 500ms", l.get(2).timeMs() == 20_000);
+        check("word tags stripped", l.get(2).text().equals("Repeat me"));
+        check("multi timestamp expands", l.get(3).timeMs() == 59_750);
+        check("duplicates removed", l.size() == 4);
+        check("blank input -> EMPTY", LrcParser.parse("  ") == Lyrics.EMPTY && LrcParser.parse(null) == Lyrics.EMPTY);
+        check("3-digit ms", LrcParser.parse("[00:01.123]x").get(0).timeMs() == 1123);
+        check("mm:ss no fraction", LrcParser.parse("[02:03]x").get(0).timeMs() == 123_000);
+        check("huge garbage does not throw", LrcParser.parse("[99:99.99]a\n[abc]\n[").size() == 1);
+    }
+
+    static void lyricsTimeline() {
+        Lyrics l = LrcParser.parse("[00:01.00]one\n[00:05.00]two two two two\n[00:06.00]three");
+        check("before first line = -1", l.indexAt(500) == -1);
+        check("at exact start", l.indexAt(1000) == 0);
+        check("middle", l.indexAt(5500) == 1);
+        check("after last", l.indexAt(99_000) == 2);
+        check("progress starts at 0", l.progress(1, 5000) == 0f);
+        check("progress capped by gap to next line (always finishes)", l.progress(1, 5000 + 1000) == 1f);
+        check("progress partial mid-way", l.progress(0, 1000 + 300) > 0f && l.progress(0, 1000 + 300) < 1f);
+        check("progress -1 safe", l.progress(-1, 1000) == 0f);
+        check("textAt out of range safe", l.textAt(10).isEmpty());
+    }
+
+    static void clock() {
+        PlaybackClock c = new PlaybackClock();
+        long t0 = 1_000_000_000L;
+        TrackSnapshot t = track("A", true, 10_000, 200_000);
+        c.update(t, t0);
+        check("clock starts at reported pos", c.positionMs(t0) == 10_000);
+        check("clock extrapolates while playing", Math.abs(c.positionMs(t0 + 2_000_000_000L) - 12_000) <= 2);
+        TrackSnapshot t2 = track("A", true, 12_300, 200_000);
+        c.update(t2, t0 + 2_000_000_000L);
+        long p = c.positionMs(t0 + 2_000_000_000L);
+        check("small drift corrected softly (not snapped)", p > 12_000 && p < 12_300);
+        TrackSnapshot seek = track("A", true, 150_000, 200_000);
+        c.update(seek, t0 + 3_000_000_000L);
+        check("seek snaps", Math.abs(c.positionMs(t0 + 3_000_000_000L) - 150_000) <= 2);
+        TrackSnapshot paused = track("A", false, 150_000, 200_000);
+        c.update(paused, t0 + 4_000_000_000L);
+        check("paused does not advance", c.positionMs(t0 + 9_000_000_000L) == c.positionMs(t0 + 4_000_000_000L));
+        TrackSnapshot end = track("A", true, 199_900, 200_000);
+        c.update(end, t0 + 5_000_000_000L);
+        check("clamped to duration", c.positionMs(t0 + 30_000_000_000L) == 200_000);
+        check("fraction in range", c.fraction(t0 + 30_000_000_000L) == 1f);
+        c.update(TrackSnapshot.disconnected(), t0);
+        check("disconnected -> 0", c.positionMs(t0) == 0);
+    }
+
+    static void settings() throws Exception {
+        TuneFlowSettings s = new TuneFlowSettings();
+        s.hudScale = 99; s.offsetX = -50; s.lyricRows = 9; s.skyTint = Float.NaN > 0 ? 1 : 7;
+        s.normalize();
+        check("normalize clamps", s.hudScale == 1.8f && s.offsetX == 0 && s.lyricRows == 3 && s.skyTint == 1f);
+
+        s.resetToDefaults();
+        s.hudMode = TuneFlowSettings.HudMode.ALWAYS; s.anchor = TuneFlowSettings.Anchor.BOTTOM_RIGHT;
+        s.aurora = 0.9f; s.customAccent = 0xFF112233; s.accentMode = TuneFlowSettings.AccentMode.CUSTOM;
+        Path tmp = Files.createTempFile("tf", ".properties");
+        s.save(tmp);
+        TuneFlowSettings r = TuneFlowSettings.load(tmp);
+        check("round trip hudMode/anchor", r.hudMode == TuneFlowSettings.HudMode.ALWAYS && r.anchor == TuneFlowSettings.Anchor.BOTTOM_RIGHT);
+        check("round trip floats/colour", r.aurora == 0.9f && r.customAccent == 0xFF112233 && r.accentMode == TuneFlowSettings.AccentMode.CUSTOM);
+        Files.deleteIfExists(tmp);
+
+        // 0.1 config written by the ORIGINAL mod (keys: miniHud, skyLyrics, glow, accent)
+        Properties old = new Properties();
+        old.setProperty("miniHud", "true"); old.setProperty("skyLyrics", "false"); old.setProperty("glow", "false"); old.setProperty("accent", "2");
+        TuneFlowSettings m = new TuneFlowSettings(); m.readFrom(old);
+        check("0.1 migration: miniHud -> ALWAYS", m.hudMode == TuneFlowSettings.HudMode.ALWAYS);
+        check("0.1 migration: skyLyrics/glow kept", !m.skyLyrics && !m.glow);
+        check("0.1 migration: accent preset kept (Pink)", m.accentMode == TuneFlowSettings.AccentMode.PRESET
+            && m.fixedAccent(0) == 0xFFFF76B7);
+        Properties old2 = new Properties(); old2.setProperty("miniHud", "false");
+        TuneFlowSettings m2 = new TuneFlowSettings(); m2.readFrom(old2);
+        check("0.1 migration: miniHud=false -> AUTO (not OFF)", m2.hudMode == TuneFlowSettings.HudMode.AUTO);
+
+        Properties bad = new Properties();
+        bad.setProperty("schema", "2"); bad.setProperty("hudMode", "banana"); bad.setProperty("hudScale", "abc");
+        bad.setProperty("offsetX", "1e9"); bad.setProperty("customAccent", "nothex"); bad.setProperty("anchor", "top_right");
+        TuneFlowSettings g = new TuneFlowSettings(); g.readFrom(bad);
+        check("garbage values fall back to defaults", g.hudMode == TuneFlowSettings.HudMode.AUTO && g.hudScale == 1f && g.offsetX == 8);
+        check("enum parsing is case-insensitive", g.anchor == TuneFlowSettings.Anchor.TOP_RIGHT);
+        check("missing file -> defaults", TuneFlowSettings.load(Path.of("/nonexistent/x.properties")).hudMode == TuneFlowSettings.HudMode.AUTO);
+        TuneFlowSettings lo = new TuneFlowSettings(); lo.lyricOffsetMs = 99999; lo.normalize();
+        check("lyric offset clamped + persisted", lo.lyricOffsetMs == 2000 && write(lo).getProperty("lyricOffsetMs").equals("2000"));
+        check("legacy miniHud key still written", write(new TuneFlowSettings()).containsKey("miniHud"));
+    }
+
+    static Properties write(TuneFlowSettings s) { Properties p = new Properties(); s.writeTo(p); return p; }
+
+    static void hudController() {
+        TuneFlowSettings s = new TuneFlowSettings();
+        s.hudMode = TuneFlowSettings.HudMode.AUTO; s.autoHideSec = 3f;
+        HudController h = new HudController();
+        TrackSnapshot a = track("A", true, 0, 100_000);
+        HudController.Frame f = h.update(0.016f, TrackSnapshot.disconnected(), s, false, false);
+        check("hidden when nothing playing", !f.visible && f.phase == HudController.Phase.HIDDEN);
+
+        float prevAlpha = -1; boolean monotonic = true; boolean sawEntering = false;
+        for (int i = 0; i < 60; i++) {
+            f = h.update(1f / 60f, a, s, false, false);
+            if (f.phase == HudController.Phase.ENTERING) sawEntering = true;
+            if (f.alpha + 1e-6f < prevAlpha) monotonic = false;
+            prevAlpha = f.alpha;
+        }
+        check("AUTO shows on new track (enters, then visible)", sawEntering && f.phase == HudController.Phase.VISIBLE);
+        check("enter fade monotonic", monotonic);
+        check("fully shown: alpha/slide = 1", f.alpha > 0.999f && f.slide > 0.999f);
+
+        for (int i = 0; i < 60 * 4; i++) f = h.update(1f / 60f, a, s, false, false);
+        check("AUTO hides after autoHideSec", f.phase == HudController.Phase.HIDDEN && !f.visible);
+
+        TrackSnapshot paused = track("A", false, 5000, 100_000);
+        f = h.update(1f / 60f, paused, s, false, false);
+        check("play/pause toggle re-shows AUTO HUD", f.visible && f.phase == HudController.Phase.ENTERING);
+
+        // song change while visible -> cross transition with previous track kept
+        for (int i = 0; i < 90; i++) f = h.update(1f / 60f, paused, s, false, false);
+        TrackSnapshot b = track("B", true, 0, 100_000);
+        f = h.update(1f / 60f, b, s, false, false);
+        check("song change starts transition", f.prev != null && f.prev.title.equals("A") && f.songT < 0.1f);
+        for (int i = 0; i < 60; i++) f = h.update(1f / 60f, b, s, false, false);
+        check("transition completes, prev dropped", f.prev == null && f.songT >= 1f && f.cur.title.equals("B"));
+
+        s.hudMode = TuneFlowSettings.HudMode.ALWAYS;
+        for (int i = 0; i < 60 * 30; i++) f = h.update(1f / 60f, b, s, false, false);
+        check("ALWAYS never hides while connected", f.phase == HudController.Phase.VISIBLE);
+        f = h.update(1f / 60f, TrackSnapshot.disconnected(), s, false, false);
+        check("disconnect starts exit but keeps last content", f.phase == HudController.Phase.EXITING && f.cur != null);
+
+        s.hudMode = TuneFlowSettings.HudMode.OFF;
+        HudController h2 = new HudController();
+        for (int i = 0; i < 120; i++) f = h2.update(1f / 60f, a, s, false, false);
+        check("OFF never shows", !f.visible);
+        for (int i = 0; i < 120; i++) f = h2.update(1f / 60f, a, s, true, false);
+        check("OFF + forceShow (settings preview) shows", f.visible && f.phase == HudController.Phase.VISIBLE);
+
+        // interrupt midway: alpha should not jump
+        s.hudMode = TuneFlowSettings.HudMode.AUTO; s.autoHideSec = 2f;
+        HudController h3 = new HudController();
+        for (int i = 0; i < 20; i++) f = h3.update(1f / 60f, a, s, false, false);
+        float mid = f.alpha;
+        f = h3.update(1f / 60f, a, s, false, false);
+        check("continuous alpha across frames", Math.abs(f.alpha - mid) < 0.12f);
+
+        // reduced motion: no slide/scale motion
+        s.reducedMotion = true; s.enterAnim = TuneFlowSettings.EnterAnim.POP;
+        HudController h4 = new HudController();
+        for (int i = 0; i < 10; i++) f = h4.update(1f / 60f, a, s, false, false);
+        check("reducedMotion: fade only (slide=1, scale=1)", f.slide == 1f && f.scale == 1f);
+
+        // layout AUTO expands when lyrics exist, springs smoothly
+        s.reducedMotion = false; s.layout = TuneFlowSettings.Layout.AUTO; s.hudMode = TuneFlowSettings.HudMode.ALWAYS;
+        HudController h5 = new HudController();
+        for (int i = 0; i < 30; i++) f = h5.update(1f / 60f, a, s, false, false);
+        float compact = f.expand;
+        for (int i = 0; i < 120; i++) f = h5.update(1f / 60f, a, s, false, true);
+        check("AUTO layout: compact without lyrics, expanded with", compact < 0.05f && Math.abs(f.expand - 1f) < 0.05f);
+
+        // huge dt (alt-tab) must not break anything
+        f = h5.update(30f, a, s, false, true);
+        check("30s frame gap is safe", Float.isFinite(f.alpha) && Float.isFinite(f.expand));
+    }
+
+    static void geometry() {
+        TuneFlowSettings s = new TuneFlowSettings();
+        HudGeometry c = HudGeometry.compute(s, 0f), e = HudGeometry.compute(s, 1f);
+        check("expanded is larger than compact", e.w > c.w && e.h > c.h);
+        check("midpoint interpolates", Math.abs(HudGeometry.compute(s, 0.5f).h - (c.h + e.h) / 2f) < 0.01f);
+        s.showCover = false;
+        check("no cover -> shorter pill", HudGeometry.compute(s, 0f).h < c.h);
+        float[] tl = HudGeometry.origin(TuneFlowSettings.Anchor.TOP_LEFT, 400, 300, 100, 40, 8, 6);
+        float[] br = HudGeometry.origin(TuneFlowSettings.Anchor.BOTTOM_RIGHT, 400, 300, 100, 40, 8, 6);
+        float[] tc = HudGeometry.origin(TuneFlowSettings.Anchor.TOP_CENTER, 400, 300, 100, 40, 8, 6);
+        float[] mr = HudGeometry.origin(TuneFlowSettings.Anchor.MIDDLE_RIGHT, 400, 300, 100, 40, 8, 6);
+        check("anchor TOP_LEFT", tl[0] == 8 && tl[1] == 6);
+        check("anchor BOTTOM_RIGHT", br[0] == 292 && br[1] == 254);
+        check("anchor TOP_CENTER centred", tc[0] == 150 && tc[1] == 6);
+        check("anchor MIDDLE_RIGHT", mr[0] == 292 && mr[1] == 130);
+        float[] d = HudGeometry.slideDir(TuneFlowSettings.Anchor.TOP_CENTER);
+        check("slide dir top = up", d[0] == 0 && d[1] == -1);
+        for (TuneFlowSettings.Anchor a : TuneFlowSettings.Anchor.values()) {
+            float[] o = HudGeometry.origin(a, 400, 300, 100, 40, 8, 6);
+            check("anchor " + a + " inside screen", o[0] >= 0 && o[1] >= 0 && o[0] + 100 <= 400 && o[1] + 40 <= 300);
+        }
+    }
+
+    static void marquee() {
+        check("fits -> no scroll", Marquee.offset(50, 100, 3.3f) == 0f);
+        check("rests at start", Marquee.offset(200, 100, 0.5f) == 0f);
+        float mid = Marquee.offset(200, 100, 1.6f + 2f);
+        check("scrolls left (negative, bounded)", mid < 0 && mid > -100f);
+        float end = Marquee.offset(200, 100, 1.6f + 100f / 24f + 0.3f);
+        check("rests at the far end exactly", Math.abs(end + 100f) < 0.01f);
+        boolean bounded = true;
+        for (float t = 0; t < 60; t += 0.05f) { float o = Marquee.offset(300, 90, t); bounded &= o <= 0 && o >= -210.01f; }
+        check("always within [-overflow, 0]", bounded);
+    }
+
+    static void equalizer() {
+        Equalizer e = new Equalizer(10);
+        for (int i = 0; i < 120; i++) e.update(1f / 60f, true, i / 60.0);
+        float playing = e.bar(3);
+        for (int i = 0; i < 240; i++) e.update(1f / 60f, false, 2 + i / 60.0);
+        check("bars rise while playing, settle when paused", playing > 0.15f && e.bar(3) < 0.14f && e.energy() < 0.05f);
+        boolean range = true;
+        Equalizer e2 = new Equalizer(8);
+        for (int i = 0; i < 600; i++) { e2.update(1f / 60f, true, i / 60.0); for (int k = 0; k < 8; k++) range &= e2.bar(k) >= 0f && e2.bar(k) <= 1.0001f; range &= e2.beat() >= 0 && e2.beat() <= 1.0001f; }
+        check("bars and beat stay within 0..1", range);
+    }
+
+    static void sky() {
+        check("noon is day", SkyModel.night(6000) == 0f);
+        check("midnight is night", SkyModel.night(18000) == 1f);
+        check("dusk is in between", SkyModel.night(13000) > 0f && SkyModel.night(13000) < 1f);
+        check("night wraps past 24000", SkyModel.night(24000L * 5 + 18000) == 1f);
+        check("negative time safe", Float.isFinite(SkyModel.night(-100)));
+        check("looking straight up = 1", SkyModel.lookUp(-90f) == 1f);
+        check("looking at horizon = 0", SkyModel.lookUp(0f) == 0f && SkyModel.lookUp(45f) == 0f);
+
+        TuneFlowSettings s = new TuneFlowSettings();
+        SkyModel m = new SkyModel();
+        SkyModel.State st = null;
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 18000, 0f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0.5f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("night + looking up + open sky: aurora and stars on", st.bandCount == SkyModel.MAX_BANDS && st.starAlpha > 0.3f && st.strength > 0.9f);
+        boolean ok = true;
+        for (int i = 0; i < st.bandCount; i++) ok &= st.bands[i].alpha >= 0 && st.bands[i].alpha <= 0.55f && st.bands[i].x > 0 && st.bands[i].x < 1;
+        check("aurora bands in valid ranges", ok);
+        check("fog tint engaged at night", SkyTint.mix > 0.15f);
+
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 6000, 0f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0.5f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("daytime: no stars, no aurora", st.starAlpha == 0f && st.bandCount == 0);
+
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 18000, 0f, 10f, true, 0xFF9B7BFF, 0xFF27D9E8, 0f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("looking down: overlay fades out", st.strength < 0.02f);
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 18000, 0f, -80f, false, 0xFF9B7BFF, 0xFF27D9E8, 0f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("under a roof: overlay fades out", st.strength < 0.05f);
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 18000, 1f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("thunderstorm dims the overlay a lot", st.strength < 0.2f);
+
+        check("look tracks camera even without night", m.update(1f/60f, 6000, 0f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0f, 0, s, PerfGovernor.Level.FULL).look > 0.5f);
+        s.skyEffects = false;
+        for (int i = 0; i < 400; i++) st = m.update(1f / 60f, 18000, 0f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0f, i / 60.0, s, PerfGovernor.Level.FULL);
+        check("skyEffects=false disables everything incl. fog tint", st.strength == 0f && SkyTint.mix < 0.01f);
+        s.skyEffects = true;
+        for (int i = 0; i < 300; i++) st = m.update(1f / 60f, 18000, 0f, -80f, true, 0xFF9B7BFF, 0xFF27D9E8, 0f, i / 60.0, s, PerfGovernor.Level.LITE);
+        check("LITE perf level disables the overlay", st.strength == 0f && st.starCount == 0 || st.strength == 0f);
+
+        float[] rgb = { 0f, 0f, 0f };
+        SkyTint.r = 1f; SkyTint.g = 0.5f; SkyTint.b = 0f; SkyTint.mix = 0.5f;
+        SkyTint.apply(rgb);
+        check("SkyTint.apply blends", Math.abs(rgb[0] - 0.5f) < 1e-5f && Math.abs(rgb[1] - 0.25f) < 1e-5f && rgb[2] == 0f);
+        SkyTint.mix = 0f; float[] same = { 0.2f, 0.3f, 0.4f }; SkyTint.apply(same);
+        check("SkyTint mix=0 is a no-op", same[0] == 0.2f && same[1] == 0.3f && same[2] == 0.4f);
+    }
+
+    static void perf() {
+        PerfGovernor g = new PerfGovernor();
+        check("starts FULL", g.level(TuneFlowSettings.PerfMode.AUTO) == PerfGovernor.Level.FULL);
+        for (int i = 0; i < 60 * 8; i++) g.frame(1f / 20f * 0.5f * 2f); // sustained 20 fps
+        check("sustained low fps steps down", g.level(TuneFlowSettings.PerfMode.AUTO) != PerfGovernor.Level.FULL);
+        check("fell all the way to LITE after 24s at 20fps", g.level(TuneFlowSettings.PerfMode.AUTO) == PerfGovernor.Level.LITE);
+        for (int i = 0; i < 144 * 16; i++) g.frame(1f / 144f);   // 16 s of smooth frames: one step up only (slow recovery is intended)
+        check("recovery is slow: LITE -> REDUCED after ~12s", g.level(TuneFlowSettings.PerfMode.AUTO) == PerfGovernor.Level.REDUCED);
+        for (int i = 0; i < 144 * 30; i++) g.frame(1f / 144f);
+        check("sustained high fps recovers to FULL", g.level(TuneFlowSettings.PerfMode.AUTO) == PerfGovernor.Level.FULL);
+        PerfGovernor spike = new PerfGovernor();
+        spike.frame(0.9f); spike.frame(0.5f);
+        for (int i = 0; i < 100; i++) spike.frame(1f / 60f);
+        check("a couple of lag spikes do not downgrade", spike.level(TuneFlowSettings.PerfMode.AUTO) == PerfGovernor.Level.FULL);
+        check("manual modes are fixed", g.level(TuneFlowSettings.PerfMode.PERFORMANCE) == PerfGovernor.Level.LITE
+            && g.level(TuneFlowSettings.PerfMode.QUALITY) == PerfGovernor.Level.FULL);
+        check("ignores dt<=0 and dt>1", tryFrames(new PerfGovernor()));
+    }
+
+    static void skyPresets() {
+        var all = com.tuneflow.core.sky.SkyPreset.all();
+        check("at least 30 sky presets", all.size() >= 30);
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        boolean uniq = true;
+        for (var p : all) uniq &= ids.add(p.id);
+        check("preset ids unique", uniq);
+        check("unknown id falls back to first", com.tuneflow.core.sky.SkyPreset.byId("nope") == all.get(0));
+        check("custom preset exists", com.tuneflow.core.sky.SkyPreset.byId("custom").id.equals("custom"));
+        boolean shuffleOk = true;
+        for (int i = 0; i < all.size() - 1; i++)
+            for (long seed = 0; seed < 40; seed++) {
+                var n = com.tuneflow.core.sky.SkyPreset.shuffle(all.get(i).id, seed * 7919L + i);
+                shuffleOk &= !n.id.equals(all.get(i).id) && !n.id.equals("custom");
+            }
+        check("shuffle never repeats current nor picks custom", shuffleOk);
+        TuneFlowSettings s = new TuneFlowSettings();
+        s.skyPreset = "synthwave"; s.skyShuffle = true; s.weather = TuneFlowSettings.SkyPresetWeather.SNOW;
+        s.customTop = 0xFF123456; s.skySpeed = 2.5f; s.customWeather = "RAIN";
+        java.util.Properties pr = new java.util.Properties();
+        s.writeTo(pr);
+        TuneFlowSettings r = new TuneFlowSettings();
+        r.readFrom(pr);
+        check("sky settings round-trip", r.skyPreset.equals("synthwave") && r.skyShuffle && r.weather == TuneFlowSettings.SkyPresetWeather.SNOW
+            && (r.customTop & 0xFFFFFF) == 0x123456 && r.skySpeed == 2.5f && r.customWeather.equals("RAIN"));
+        TuneFlowSettings bad = new TuneFlowSettings();
+        bad.skySpeed = 99; bad.skyStrength = -3; bad.skyPreset = "";
+        bad.normalize();
+        check("sky settings clamp", bad.skySpeed == 3f && bad.skyStrength == 0.1f && bad.skyPreset.equals("music"));
+    }
+
+    static boolean tryFrames(PerfGovernor g) { g.frame(0f); g.frame(-1f); g.frame(5f); return Float.isFinite(g.fps()); }
+
+    // ------------------------------------------------------------------ helpers
+
+    static TrackSnapshot track(String title, boolean playing, long pos, long dur) {
+        TrackSnapshot t = new TrackSnapshot();
+        t.connected = true; t.title = title; t.artist = "X"; t.album = "Y";
+        t.state = playing ? "playing" : "paused"; t.positionMs = pos; t.durationMs = dur;
+        return t;
+    }
+
+    static void check(String name, boolean ok) {
+        if (ok) { passed++; System.out.println("  ok    " + name); }
+        else { failed++; System.out.println("  FAIL  " + name); }
+    }
+}

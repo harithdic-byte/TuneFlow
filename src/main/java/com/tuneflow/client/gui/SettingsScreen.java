@@ -1,0 +1,599 @@
+package com.tuneflow.client.gui;
+
+import com.tuneflow.client.TuneFlowRuntime;
+import com.tuneflow.client.hud.HudView;
+import com.tuneflow.client.hud.SkyOverlay;
+import com.tuneflow.client.hud.Ui;
+import com.tuneflow.client.net.BridgeApi;
+import com.tuneflow.client.net.LyricsService;
+import com.tuneflow.core.anim.Easing;
+import com.tuneflow.core.anim.Spring;
+import com.tuneflow.core.color.Argb;
+import com.tuneflow.core.lyrics.LrcParser;
+import com.tuneflow.core.lyrics.Lyrics;
+import com.tuneflow.core.media.TrackSnapshot;
+import com.tuneflow.core.perf.PerfGovernor;
+import com.tuneflow.core.settings.TuneFlowSettings;
+import com.tuneflow.core.sky.SkyModel;
+import com.tuneflow.core.sky.SkyPreset;
+import net.minecraft.client.gui.Click;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.input.KeyInput;
+import net.minecraft.text.Text;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * Animated settings panel. Everything is drawn by hand (no vanilla widgets), so it only needs the Screen
+ * overrides confirmed in the 1.21.11 jars: render, renderBackground, shouldPause, close, mouseClicked(Click,..),
+ * mouseDragged(Click,..), mouseReleased(Click), mouseScrolled, keyPressed(KeyInput).
+ * While open it shows the real HUD (and sky effects on the Sky tab) live with a demo track, so every
+ * slider can be judged immediately, even with no phone connected.
+ */
+public final class SettingsScreen extends Screen {
+    private static final int PW = 440, PH = 262, HEADER = 28, SIDE = 96, ROW_GAP = 3;
+    private static final int GLFW_KEY_K = 75;
+
+    private enum Tab {
+        HUD("HUD"), ANIMATION("Animation"), SKY("Sky"), COLORS("Colors"), PERFORMANCE("Performance"), PLAYER("Player");
+        final String label;
+        Tab(String l) { label = l; }
+    }
+
+    private final TuneFlowSettings s = TuneFlowRuntime.settings;
+    private final HudView preview = new HudView();
+    private final SkyModel skyModel = new SkyModel();
+    private final SkyOverlay skyOverlay = new SkyOverlay();
+
+    private final Spring open = Spring.soft(0f, 170f, 0.82f);
+    private final Spring pill = Spring.critical(0f, 300f);
+    private boolean closing;
+    private Tab tab = Tab.HUD;
+    private List<Row> rows = new ArrayList<>();
+    private float scroll, scrollTarget, tabFade = 1f;
+    private Row dragging;
+
+    private long lastNanos;
+    private double time;
+    private float replayTimer;
+    private int demoSong;
+    private final long demoStart = System.nanoTime();
+    private static final String[][] DEMO = {
+        { "Midnight Skyline", "TuneFlow Demo" }, { "Aurora Drive", "Northern Echo" }, { "Paper Moons", "Lumen" } };
+    private final Lyrics demoLyrics = buildDemoLyrics();
+
+    // last frame's panel transform (for mouse mapping)
+    private float panelX, panelY, panelScale = 1f;
+
+    public SettingsScreen() {
+        super(Text.literal("TuneFlow"));
+        pill.snap(0f);
+        rows = buildRows(tab);
+    }
+
+    @Override public boolean shouldPause() { return false; }
+
+    @Override public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
+        // intentionally empty: we draw our own dim; avoids vanilla's blur being applied twice in one frame
+    }
+
+    @Override public void close() {
+        if (!closing) { closing = true; open.target = 0f; }
+    }
+
+    private void finishClose() {
+        TuneFlowRuntime.saveNow();
+        super.close();
+    }
+
+    // ------------------------------------------------------------------ rendering
+
+    @Override
+    public void render(DrawContext c, int mouseX, int mouseY, float deltaTicks) {
+        long now = System.nanoTime();
+        float dt = lastNanos == 0 ? 1f / 60f : Math.min(0.1f, (now - lastNanos) / 1_000_000_000f);
+        lastNanos = now;
+        time += dt;
+        if (!closing) open.target = 1f;
+        open.update(dt);
+        if (closing && open.value < 0.02f) { finishClose(); return; }
+        float oe = Easing.clamp01(open.value);
+
+        // scroll + tab animations
+        scroll = Easing.damp(scroll, scrollTarget, 16f, dt);
+        tabFade = Math.min(1f, tabFade + dt / 0.22f);
+        pill.update(dt);
+        if (replayTimer > 0f) replayTimer -= dt;
+
+        // dim
+        c.fill(0, 0, width, height, Argb.of(Math.round(120 * oe), 4, 7, 12));
+
+        // live previews (behind the panel)
+        PerfGovernor.Level perf = PerfGovernor.Level.FULL;
+        long demoPos = (System.nanoTime() - demoStart) / 1_000_000L;
+        TrackSnapshot demo = replayTimer > 0f ? TrackSnapshot.disconnected() : demoTrack(demoPos);
+        preview.tick(dt, demo, true, s, perf, replayTimer <= 0f);
+        if (tab == Tab.SKY && s.skyEffects) {
+            SkyModel.State st = skyModel.update(dt, 18000, 0f, -80f, true, preview.accent(), preview.secondary(),
+                preview.beat(), time, s, perf);
+            skyOverlay.drawEffects(c, width, height, skyModel, st, (float) (time * 6.0), -80f,
+                preview.accent(), preview.secondary(), time, perf, s);
+        }
+        preview.draw(c, width, height, demoPos % 214_000L, 214_000L, demoLyrics, LyricsService.Status.READY, s, perf);
+
+        // panel transform
+        float fit = Math.min(1f, Math.min((width - 12f) / PW, (height - 12f) / PH));
+        panelScale = fit * (0.94f + 0.06f * oe);
+        panelX = (width - PW * panelScale) / 2f;
+        panelY = (height - PH * panelScale) / 2f + (1f - oe) * 10f;
+        double lx = toLocalX(mouseX), ly = toLocalY(mouseY);
+
+        var m = c.getMatrices();
+        m.pushMatrix();
+        m.translate(panelX, panelY);
+        m.scale(panelScale, panelScale);
+        try {
+            drawPanel(c, lx, ly, oe, dt);
+        } finally {
+            m.popMatrix();
+        }
+    }
+
+    private double toLocalX(double mx) { return (mx - panelX) / panelScale; }
+    private double toLocalY(double my) { return (my - panelY) / panelScale; }
+
+    private int accent() { return Argb.opaque(preview.accent()); }
+
+    private void drawPanel(DrawContext c, double lx, double ly, float oe, float dt) {
+        int acc = accent();
+        Ui.glow(c, 0, 0, PW, PH, 6, acc, 0.5f * oe);
+        Ui.roundRect(c, 0, 0, PW, PH, 6, Argb.mulAlpha(0xFF0E141C, 0.96f * oe));
+        Ui.roundRect(c, 0, 0, SIDE, PH, 6, Argb.mulAlpha(0xFF0A0F15, 0.9f * oe));
+        Ui.roundBorder(c, 0, 0, PW, PH, 6, Argb.mulAlpha(acc, 0.5f * oe));
+
+        // header
+        Ui.text(c, "TUNEFLOW", 12, 10, Argb.mulAlpha(0xFFFFFFFF, oe), true);
+        c.fill(12, 21, 12 + Ui.textWidth("TUNEFLOW"), 22, Argb.mulAlpha(acc, oe));
+        boolean on = TuneFlowRuntime.TRACK.get().connected;
+        String status = on ? "Phone connected" : "Waiting for phone";
+        int dot = on ? 0xFF71E6A1 : 0xFF7F8FA0;
+        Ui.textRight(c, status, PW - 30, 10, Argb.mulAlpha(0xFFB8C6D3, oe), false);
+        int sx = PW - 30 - Ui.textWidth(status) - 9;
+        c.fill(sx, 12, sx + 5, 17, Argb.mulAlpha(dot, oe * (on ? 1f : 0.7f)));
+        boolean closeHot = inside(lx, ly, PW - 22, 5, 16, 16);
+        Ui.roundRect(c, PW - 22, 5, 16, 16, 3, Argb.mulAlpha(closeHot ? 0xFFFF5A5F : 0xFFFFFFFF, closeHot ? 0.35f : 0.08f));
+        Ui.textCentered(c, "x", PW - 14, 9, Argb.mulAlpha(0xFFFFFFFF, oe), false);
+
+        // sidebar tabs
+        Tab[] tabs = Tab.values();
+        pill.target = tab.ordinal() * 26f;
+        int py = HEADER + 10 + Math.round(pill.value);
+        Ui.roundRect(c, 6, py, SIDE - 12, 22, 4, Argb.mulAlpha(acc, 0.20f * oe));
+        c.fill(6, py + 4, 8, py + 18, Argb.mulAlpha(acc, oe));
+        for (Tab t : tabs) {
+            int ty = HEADER + 10 + t.ordinal() * 26;
+            boolean hot = inside(lx, ly, 6, ty, SIDE - 12, 22);
+            int col = t == tab ? 0xFFFFFFFF : (hot ? 0xFFDCE6EE : 0xFF8FA0B0);
+            Ui.text(c, t.label, 16, ty + 7, Argb.mulAlpha(col, oe), t == tab);
+        }
+        Ui.text(c, "K / /tuneflow", 10, PH - 14, Argb.mulAlpha(0xFF5C6B7A, oe), false);
+
+        // content viewport
+        final int vx = SIDE + 8, vy = HEADER + 4, vw = PW - SIDE - 16, vh = PH - HEADER - 10;
+        float total = 0;
+        for (Row r : rows) total += r.h + ROW_GAP;
+        float maxScroll = Math.max(0f, total - vh);
+        scrollTarget = Math.max(0f, Math.min(maxScroll, scrollTarget));
+        float fade = Easing.outCubic(tabFade) * oe;
+        float slideX = (1f - Easing.outCubic(tabFade)) * 12f;
+
+        c.enableScissor(vx - 2, vy, vx + vw + 2, vy + vh);
+        float yy = vy - scroll;
+        for (Row r : rows) {
+            int ry = Math.round(yy);
+            if (ry + r.h >= vy && ry <= vy + vh) {
+                boolean hot = inside(lx, ly, vx, ry, vw, r.h) && ly >= vy && ly <= vy + vh;
+                r.hover = Easing.damp(r.hover, hot ? 1f : 0f, 18f, dt);
+                int rx = vx + Math.round(slideX);
+                Ui.roundRect(c, rx, ry, vw, r.h, 3, Argb.of(Math.round((16 + 26 * r.hover) * fade), 255, 255, 255));
+                r.draw(c, rx, ry, vw, fade, dt, acc);
+            }
+            yy += r.h + ROW_GAP;
+        }
+        c.disableScissor();
+        if (maxScroll > 1f) {
+            int bh = Math.max(16, Math.round(vh * vh / total));
+            int by = vy + Math.round((vh - bh) * (scroll / maxScroll));
+            c.fill(PW - 6, by, PW - 4, by + bh, Argb.mulAlpha(acc, 0.55f * oe));
+        }
+    }
+
+    private static boolean inside(double x, double y, int rx, int ry, int rw, int rh) {
+        return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+    }
+
+    // ------------------------------------------------------------------ input
+
+    @Override
+    public boolean mouseClicked(Click click, boolean doubled) {
+        if (closing) return true;
+        double lx = toLocalX(click.x()), ly = toLocalY(click.y());
+        if (click.button() != 0) return true;
+        if (lx < 0 || ly < 0 || lx > PW || ly > PH) { close(); return true; }
+        if (inside(lx, ly, PW - 22, 5, 16, 16)) { close(); return true; }
+        for (Tab t : Tab.values()) {
+            if (inside(lx, ly, 6, HEADER + 10 + t.ordinal() * 26, SIDE - 12, 22)) {
+                if (t != tab) { tab = t; rows = buildRows(t); scroll = 0; scrollTarget = 0; tabFade = 0f; }
+                return true;
+            }
+        }
+        final int vx = SIDE + 8, vy = HEADER + 4, vw = PW - SIDE - 16, vh = PH - HEADER - 10;
+        if (ly >= vy && ly <= vy + vh) {
+            float yy = vy - scroll;
+            for (Row r : rows) {
+                int ry = Math.round(yy);
+                if (inside(lx, ly, vx, ry, vw, r.h)) {
+                    if (r.click(lx, ly, vx, ry, vw)) { if (r.draggable()) dragging = r; changed(); }
+                    return true;
+                }
+                yy += r.h + ROW_GAP;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public boolean mouseDragged(Click click, double offsetX, double offsetY) {
+        if (dragging != null) {
+            final int vx = SIDE + 8, vw = PW - SIDE - 16;
+            dragging.drag(toLocalX(click.x()), vx, vw);
+            changed();
+            return true;
+        }
+        return super.mouseDragged(click, offsetX, offsetY);
+    }
+
+    @Override
+    public boolean mouseReleased(Click click) {
+        dragging = null;
+        return super.mouseReleased(click);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        scrollTarget -= (float) verticalAmount * 26f;
+        return true;
+    }
+
+    @Override
+    public boolean keyPressed(KeyInput input) {
+        if (input.key() == GLFW_KEY_K) { close(); return true; }
+        return super.keyPressed(input);
+    }
+
+    private void changed() {
+        s.normalize();
+        TuneFlowRuntime.markDirty();
+    }
+
+    // ------------------------------------------------------------------ demo data
+
+    private TrackSnapshot demoTrack(long posMs) {
+        TrackSnapshot t = TrackSnapshot.demo(posMs);
+        t.title = DEMO[demoSong % DEMO.length][0];
+        t.artist = DEMO[demoSong % DEMO.length][1];
+        return t;
+    }
+
+    private static Lyrics buildDemoLyrics() {
+        String[] lines = {
+            "City lights are drifting through the rain", "Every heartbeat paints the sky in blue",
+            "Hold the night a little longer", "I will find my way to you",
+            "Echoes in the silver air", "Carry every dream we knew" };
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 46; i++) {
+            long ms = 3000L + i * 4500L;
+            sb.append(String.format("[%02d:%02d.%02d]%s%n", ms / 60000, (ms / 1000) % 60, (ms % 1000) / 10, lines[i % lines.length]));
+        }
+        return LrcParser.parse(sb.toString());
+    }
+
+    // ------------------------------------------------------------------ rows
+
+    private List<Row> buildRows(Tab t) {
+        List<Row> r = new ArrayList<>();
+        switch (t) {
+            case HUD -> {
+                r.add(choice("Mode", TuneFlowSettings.HudMode.values(), () -> s.hudMode, v -> s.hudMode = v));
+                r.add(choice("Position", TuneFlowSettings.Anchor.values(), () -> s.anchor, v -> s.anchor = v));
+                r.add(choice("Layout", TuneFlowSettings.Layout.values(), () -> s.layout, v -> s.layout = v));
+                r.add(choice("Style", TuneFlowSettings.Style.values(), () -> s.style, v -> s.style = v));
+                r.add(slider("Scale", 0.6f, 1.8f, 0.05f, () -> s.hudScale, v -> s.hudScale = v, v -> String.format("%.2fx", v)));
+                r.add(slider("Opacity", 0.3f, 1f, 0.05f, () -> s.hudOpacity, v -> s.hudOpacity = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Offset X", 0, 200, 1, () -> (float) s.offsetX, v -> s.offsetX = Math.round(v), v -> Math.round(v) + " px"));
+                r.add(slider("Offset Y", 0, 200, 1, () -> (float) s.offsetY, v -> s.offsetY = Math.round(v), v -> Math.round(v) + " px"));
+                r.add(slider("Auto-hide after", 2, 30, 1, () -> s.autoHideSec, v -> s.autoHideSec = v, v -> Math.round(v) + " s"));
+                r.add(slider("Corner radius", 0, 6, 1, () -> (float) s.cornerRadius, v -> s.cornerRadius = Math.round(v), v -> Math.round(v) + " px"));
+                r.add(toggle("Album cover", () -> s.showCover, v -> s.showCover = v));
+                r.add(toggle("Progress bar", () -> s.showProgress, v -> s.showProgress = v));
+                r.add(toggle("Equalizer bars", () -> s.showEqualizer, v -> s.showEqualizer = v));
+                r.add(toggle("Lyrics in HUD", () -> s.showLyrics, v -> s.showLyrics = v));
+                r.add(slider("Lyric lines", 1, 3, 1, () -> (float) s.lyricRows, v -> s.lyricRows = Math.round(v), v -> Integer.toString(Math.round(v))));
+                r.add(toggle("Glow", () -> s.glow, v -> s.glow = v));
+            }
+            case ANIMATION -> {
+                r.add(choice("Enter / exit", TuneFlowSettings.EnterAnim.values(), () -> s.enterAnim, v -> s.enterAnim = v));
+                r.add(choice("Song change", TuneFlowSettings.SongAnim.values(), () -> s.songAnim, v -> s.songAnim = v));
+                r.add(slider("Speed", 0.5f, 2f, 0.1f, () -> s.animSpeed, v -> s.animSpeed = v, v -> String.format("%.1fx", v)));
+                r.add(toggle("Reduced motion", () -> s.reducedMotion, v -> s.reducedMotion = v));
+                r.add(button("Replay enter / exit", () -> replayTimer = 0.9f));
+                r.add(button("Simulate next song", () -> demoSong++));
+            }
+            case SKY -> {
+                r.add(toggle("Sky effects", () -> s.skyEffects, v -> s.skyEffects = v));
+                r.add(new PresetRow());
+                r.add(info("About", () -> Ui.fit(SkyPreset.byId(s.skyPreset).desc, 170)));
+                r.add(button("Random sky", () -> s.skyPreset = SkyPreset.shuffle(s.skyPreset, System.nanoTime()).id));
+                r.add(toggle("New song, new sky", () -> s.skyShuffle, v -> s.skyShuffle = v));
+                r.add(slider("Sky strength", 0.1f, 1f, 0.05f, () -> s.skyStrength, v -> s.skyStrength = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Animation speed", 0.2f, 3f, 0.1f, () -> s.skySpeed, v -> s.skySpeed = v, v -> String.format("%.1fx", v)));
+                r.add(toggle("Show without music", () -> s.skyAlways, v -> s.skyAlways = v));
+                r.add(toggle("Also during the day", () -> s.skyDay, v -> s.skyDay = v));
+                r.add(toggle("Everywhere (faint when not looking up)", () -> s.skyEverywhere, v -> s.skyEverywhere = v));
+                r.add(choice("Weather", TuneFlowSettings.SkyPresetWeather.values(), () -> s.weather, v -> s.weather = v));
+                r.add(slider("Weather amount", 0, 1, 0.05f, () -> s.weatherAmount, v -> s.weatherAmount = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Horizon tint", 0, 1, 0.05f, () -> s.skyTint, v -> s.skyTint = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Aurora", 0, 1, 0.05f, () -> s.aurora, v -> s.aurora = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Stars", 0, 1, 0.05f, () -> s.stars, v -> s.stars = v, v -> Math.round(v * 100) + "%"));
+                r.add(toggle("Pulse with music", () -> s.skyPulse, v -> s.skyPulse = v));
+                r.add(toggle("Sky lyrics (look up)", () -> s.skyLyrics, v -> s.skyLyrics = v));
+                r.add(info("Custom sky", () -> "pick 'Custom sky' above, then edit:"));
+                r.add(choice("Edit colour", CustomTarget.values(), () -> customTarget, v -> customTarget = v));
+                r.add(slider("Red", 0, 255, 1, () -> (float) ((customGet() >> 16) & 255), v -> customSet(0, v), v -> Integer.toString(Math.round(v))));
+                r.add(slider("Green", 0, 255, 1, () -> (float) ((customGet() >> 8) & 255), v -> customSet(1, v), v -> Integer.toString(Math.round(v))));
+                r.add(slider("Blue", 0, 255, 1, () -> (float) (customGet() & 255), v -> customSet(2, v), v -> Integer.toString(Math.round(v))));
+                r.add(choice("Custom weather", CustomWeather.values(), () -> CustomWeather.of(s.customWeather), v -> s.customWeather = v.name()));
+            }
+            case COLORS -> {
+                r.add(choice("Accent source", TuneFlowSettings.AccentMode.values(), () -> s.accentMode, v -> s.accentMode = v));
+                r.add(new SwatchRow());
+                r.add(slider("Custom red", 0, 255, 1, () -> (float) ((s.customAccent >> 16) & 255), v -> setCustom(0, v), v -> Integer.toString(Math.round(v))));
+                r.add(slider("Custom green", 0, 255, 1, () -> (float) ((s.customAccent >> 8) & 255), v -> setCustom(1, v), v -> Integer.toString(Math.round(v))));
+                r.add(slider("Custom blue", 0, 255, 1, () -> (float) (s.customAccent & 255), v -> setCustom(2, v), v -> Integer.toString(Math.round(v))));
+                r.add(info("Custom colour", () -> Argb.toHex(s.customAccent)));
+            }
+            case PERFORMANCE -> {
+                r.add(choice("Quality", TuneFlowSettings.PerfMode.values(), () -> s.perfMode, v -> s.perfMode = v));
+                r.add(slider("Poll interval", 500, 5000, 250, () -> (float) s.pollIntervalMs, v -> s.pollIntervalMs = Math.round(v), v -> Math.round(v) + " ms"));
+                r.add(info("Frame rate", () -> Math.round(TuneFlowRuntime.PERF.fps()) + " fps"));
+                r.add(info("Auto level", () -> TuneFlowRuntime.PERF.level(TuneFlowSettings.PerfMode.AUTO).name()));
+                r.add(button("Reset all settings", () -> { s.resetToDefaults(); rows = buildRows(tab); }));
+            }
+            case PLAYER -> {
+                r.add(info("Bridge", () -> TuneFlowRuntime.TRACK.get().connected ? "connected" : "not reachable"));
+                r.add(info("Now playing", () -> {
+                    TrackSnapshot x = TuneFlowRuntime.TRACK.get();
+                    return x.hasTrack() ? Ui.fit(x.displayTitle() + " - " + x.displayArtist(), 150) : "-";
+                }));
+                r.add(info("Lyrics", () -> LyricsService.status().name().toLowerCase()));
+                r.add(slider("Lyrics timing", -2000, 2000, 50, () -> (float) s.lyricOffsetMs, v -> s.lyricOffsetMs = Math.round(v), v -> (v > 0 ? "+" : "") + Math.round(v) + " ms"));
+                r.add(new ButtonsRow(new String[] { "Prev", "Play / Pause", "Next" },
+                    new Runnable[] { () -> BridgeApi.control("previous"), () -> BridgeApi.control("play_pause"), () -> BridgeApi.control("next") }));
+            }
+        }
+        return r;
+    }
+
+    private enum CustomTarget { TOP, HORIZON, LIGHT_1, LIGHT_2 }
+    private enum CustomWeather {
+        NONE, RAIN, SNOW, EMBERS, PETALS;
+        static CustomWeather of(String n) { try { return valueOf(n); } catch (RuntimeException e) { return NONE; } }
+    }
+    private CustomTarget customTarget = CustomTarget.TOP;
+
+    private int customGet() {
+        return switch (customTarget) {
+            case TOP -> s.customTop; case HORIZON -> s.customHorizon;
+            case LIGHT_1 -> s.customLight1; case LIGHT_2 -> s.customLight2;
+        };
+    }
+
+    private void customSet(int channel, float v) {
+        int c = customGet() & 0xFFFFFF;
+        int val = Math.max(0, Math.min(255, Math.round(v)));
+        int shift = 16 - 8 * channel;
+        c = 0xFF000000 | (c & ~(0xFF << shift)) | (val << shift);
+        switch (customTarget) {
+            case TOP -> s.customTop = c; case HORIZON -> s.customHorizon = c;
+            case LIGHT_1 -> s.customLight1 = c; case LIGHT_2 -> s.customLight2 = c;
+        }
+        s.skyPreset = SkyPreset.CUSTOM_ID; // editing colours selects the custom sky so the change is visible
+    }
+
+    private void setCustom(int channel, float v) {
+        int c = s.customAccent & 0xFFFFFF;
+        int val = Math.max(0, Math.min(255, Math.round(v)));
+        int shift = 16 - 8 * channel;
+        c = (c & ~(0xFF << shift)) | (val << shift);
+        s.customAccent = 0xFF000000 | c;
+        s.accentMode = TuneFlowSettings.AccentMode.CUSTOM;
+    }
+
+    private Row toggle(String label, BooleanSupplier get, Consumer<Boolean> set) { return new ToggleRow(label, get, set); }
+    private Row slider(String label, float min, float max, float step, Supplier<Float> get, Consumer<Float> set, Function<Float, String> fmt) {
+        return new SliderRow(label, min, max, step, get, set, fmt);
+    }
+    private <E extends Enum<E>> Row choice(String label, E[] values, Supplier<E> get, Consumer<E> set) { return new ChoiceRow<>(label, values, get, set); }
+    private Row button(String label, Runnable action) { return new ButtonRow(label, action); }
+    private Row info(String label, Supplier<String> value) { return new InfoRow(label, value); }
+
+    static String pretty(Enum<?> e) {
+        String[] w = e.name().toLowerCase().split("_");
+        StringBuilder sb = new StringBuilder();
+        for (String p : w) { if (sb.length() > 0) sb.append(' '); sb.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1)); }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ row types
+
+    private abstract static class Row {
+        float hover;
+        int h = 20;
+        abstract void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc);
+        boolean click(double lx, double ly, int x, int y, int w) { return false; }
+        void drag(double lx, int x, int w) { }
+        boolean draggable() { return false; }
+        void label(DrawContext c, String text, int x, int y, float a) {
+            Ui.text(c, text, x + 8, y + 6, Argb.mulAlpha(0xFFE4EDF4, a), false);
+        }
+    }
+
+    private final class ToggleRow extends Row {
+        final String label; final BooleanSupplier get; final Consumer<Boolean> set; float t = -1f;
+        ToggleRow(String l, BooleanSupplier g, Consumer<Boolean> s2) { label = l; get = g; set = s2; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            boolean on = get.getAsBoolean();
+            if (t < 0f) t = on ? 1f : 0f;
+            t = Easing.damp(t, on ? 1f : 0f, 18f, dt);
+            label(c, label, x, y, a);
+            int tx = x + w - 36, ty = y + 4;
+            Ui.roundRect(c, tx, ty, 28, 12, 6, Argb.mulAlpha(Argb.lerp(0xFF3A4654, acc, t), a));
+            int kx = tx + 1 + Math.round(t * 16);
+            Ui.roundRect(c, kx, ty + 1, 10, 10, 5, Argb.mulAlpha(0xFFFFFFFF, a));
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) { set.accept(!get.getAsBoolean()); return true; }
+    }
+
+    private final class SliderRow extends Row {
+        final String label; final float min, max, step; final Supplier<Float> get; final Consumer<Float> set; final Function<Float, String> fmt;
+        float shown = Float.NaN;
+        SliderRow(String l, float mn, float mx, float st, Supplier<Float> g, Consumer<Float> s2, Function<Float, String> f) {
+            label = l; min = mn; max = mx; step = st; get = g; set = s2; fmt = f;
+        }
+        int x0(int x, int w) { return x + w - 150; }
+        int x1(int x, int w) { return x + w - 54; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            float v = get.get();
+            if (Float.isNaN(shown)) shown = v;
+            shown = Easing.damp(shown, v, 22f, dt);
+            float f = Easing.clamp01((shown - min) / (max - min));
+            label(c, label, x, y, a);
+            int a0 = x0(x, w), a1 = x1(x, w);
+            c.fill(a0, y + 9, a1, y + 11, Argb.mulAlpha(0xFF3A4654, a));
+            int len = Math.round((a1 - a0) * f);
+            c.fill(a0, y + 9, a0 + len, y + 11, Argb.mulAlpha(acc, a));
+            Ui.roundRect(c, a0 + len - 2, y + 5, 5, 10, 2, Argb.mulAlpha(0xFFFFFFFF, a));
+            Ui.textRight(c, fmt.apply(v), x + w - 6, y + 6, Argb.mulAlpha(0xFFB8C6D3, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) { drag(lx, x, w); return true; }
+        @Override boolean draggable() { return true; }
+        @Override void drag(double lx, int x, int w) {
+            float t = Easing.clamp01((float) ((lx - x0(x, w)) / (x1(x, w) - x0(x, w))));
+            float v = min + t * (max - min);
+            v = Math.round(v / step) * step;
+            set.accept(Math.max(min, Math.min(max, v)));
+        }
+    }
+
+    private final class ChoiceRow<E extends Enum<E>> extends Row {
+        final String label; final E[] values; final Supplier<E> get; final Consumer<E> set;
+        ChoiceRow(String l, E[] v, Supplier<E> g, Consumer<E> s2) { label = l; values = v; get = g; set = s2; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, label, x, y, a);
+            int cx = x + w - 70;
+            int arrow = Argb.mulAlpha(Argb.lerp(0xFF6B7B8C, acc, hover), a);
+            Ui.text(c, "<", x + w - 134, y + 6, arrow, false);
+            Ui.text(c, ">", x + w - 12, y + 6, arrow, false);
+            Ui.textCentered(c, pretty(get.get()), cx, y + 6, Argb.mulAlpha(0xFFFFFFFF, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            if (lx < x + w - 136) return false;
+            int i = get.get().ordinal();
+            int dir = lx < x + w - 70 ? -1 : 1;
+            set.accept(values[Math.floorMod(i + dir, values.length)]);
+            return true;
+        }
+    }
+
+    /** Cycles through all sky presets (by id, so saved configs survive catalogue changes). */
+    private final class PresetRow extends Row {
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, "Sky (" + SkyPreset.count() + ")", x, y, a);
+            int arrow = Argb.mulAlpha(Argb.lerp(0xFF6B7B8C, acc, hover), a);
+            Ui.text(c, "<", x + w - 134, y + 6, arrow, false);
+            Ui.text(c, ">", x + w - 12, y + 6, arrow, false);
+            Ui.textCentered(c, Ui.fit(SkyPreset.byId(s.skyPreset).name, 100), x + w - 70, y + 6, Argb.mulAlpha(0xFFFFFFFF, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            if (lx < x + w - 136) return false;
+            int i = SkyPreset.indexOf(s.skyPreset);
+            s.skyPreset = SkyPreset.at(i + (lx < x + w - 70 ? -1 : 1)).id;
+            return true;
+        }
+    }
+
+    private final class ButtonRow extends Row {
+        final String label; final Runnable action;
+        ButtonRow(String l, Runnable a) { label = l; action = a; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            Ui.roundRect(c, x, y, w, h, 3, Argb.mulAlpha(acc, (0.10f + 0.28f * hover) * a));
+            Ui.textCentered(c, label, x + w / 2, y + 6, Argb.mulAlpha(0xFFFFFFFF, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) { action.run(); return true; }
+    }
+
+    private final class ButtonsRow extends Row {
+        final String[] labels; final Runnable[] actions;
+        ButtonsRow(String[] l, Runnable[] a) { labels = l; actions = a; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            int n = labels.length, bw = (w - (n - 1) * 4) / n;
+            for (int i = 0; i < n; i++) {
+                int bx = x + i * (bw + 4);
+                Ui.roundRect(c, bx, y + 1, bw, h - 2, 3, Argb.mulAlpha(acc, (0.14f + 0.22f * hover) * a));
+                Ui.textCentered(c, labels[i], bx + bw / 2, y + 6, Argb.mulAlpha(0xFFFFFFFF, a), false);
+            }
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            int n = labels.length, bw = (w - (n - 1) * 4) / n;
+            int i = Math.min(n - 1, Math.max(0, (int) ((lx - x) / (bw + 4))));
+            actions[i].run();
+            return true;
+        }
+    }
+
+    private final class InfoRow extends Row {
+        final String label; final Supplier<String> value;
+        InfoRow(String l, Supplier<String> v) { label = l; value = v; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, label, x, y, a);
+            Ui.textRight(c, value.get(), x + w - 8, y + 6, Argb.mulAlpha(0xFF9FB1C2, a), false);
+        }
+    }
+
+    private final class SwatchRow extends Row {
+        SwatchRow() { h = 24; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, "Presets", x, y + 2, a);
+            for (int i = 0; i < TuneFlowSettings.PRESET_COLORS.length; i++) {
+                int sx = x + w - 8 - (TuneFlowSettings.PRESET_COLORS.length - i) * 18, sy = y + 4;
+                boolean sel = s.accentMode == TuneFlowSettings.AccentMode.PRESET && s.accentPreset == i;
+                if (sel) Ui.roundRect(c, sx - 2, sy - 2, 18, 18, 4, Argb.mulAlpha(0xFFFFFFFF, a));
+                Ui.roundRect(c, sx, sy, 14, 14, 3, Argb.mulAlpha(TuneFlowSettings.PRESET_COLORS[i], a));
+            }
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            int n = TuneFlowSettings.PRESET_COLORS.length;
+            for (int i = 0; i < n; i++) {
+                int sx = x + w - 8 - (n - i) * 18;
+                if (lx >= sx - 2 && lx < sx + 16) { s.accentPreset = i; s.accentMode = TuneFlowSettings.AccentMode.PRESET; return true; }
+            }
+            return false;
+        }
+    }
+}

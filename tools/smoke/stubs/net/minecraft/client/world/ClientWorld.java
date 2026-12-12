@@ -1,0 +1,1 @@
+package net.minecraft.client.world; import net.minecraft.util.math.BlockPos; public class ClientWorld { public static long T=18000; public static float RAIN=0; public static boolean SKY=true; public long getTimeOfDay(){return T;} public float getRainGradient(float f){return RAIN;} public boolean isSkyVisible(BlockPos p){return SKY;} }

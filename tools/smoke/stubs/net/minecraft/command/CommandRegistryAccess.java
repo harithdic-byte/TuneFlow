@@ -1,0 +1,1 @@
+package net.minecraft.command; public class CommandRegistryAccess {}

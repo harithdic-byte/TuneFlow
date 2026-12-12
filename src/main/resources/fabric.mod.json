@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "tuneflow",
+  "version": "${version}",
+  "name": "TuneFlow",
+  "description": "Music HUD with synced lyrics, cinematic animations, sky effects and an animated settings menu for Minecraft. Android media bridge included.",
+  "authors": ["TuneFlow"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.tuneflow.client.TuneFlowClient"]
+  },
+  "mixins": ["tuneflow.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,2 @@
+package net.minecraft.client.option; import net.minecraft.client.util.InputUtil; import net.minecraft.util.Identifier;
+public class KeyBinding { public static class Category { public static Category create(Identifier i){return null;} } public KeyBinding(String s, InputUtil.Type t, int c, Category cat){} public boolean wasPressed(){return false;} }
