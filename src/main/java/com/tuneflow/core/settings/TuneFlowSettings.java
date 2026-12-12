@@ -13,7 +13,7 @@ import java.util.Properties;
  * configs keep working.
  */
 public final class TuneFlowSettings {
-    public static final int SCHEMA = 3;
+    public static final int SCHEMA = 4;
 
     public enum HudMode { OFF, AUTO, ALWAYS }
     public enum Anchor { TOP_LEFT, TOP_CENTER, TOP_RIGHT, MIDDLE_LEFT, MIDDLE_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT }
@@ -23,6 +23,7 @@ public final class TuneFlowSettings {
     public enum SongAnim { CROSSFADE, SLIDE, ZOOM }
     public enum AccentMode { ALBUM, PRESET, CUSTOM }
     public enum SkyPresetWeather { PRESET, NONE, RAIN, SNOW, EMBERS, PETALS }
+    public enum KillTargets { PLAYERS, ALL }
     public enum PerfMode { AUTO, QUALITY, BALANCED, PERFORMANCE }
 
     public static final String[] PRESET_NAMES = { "Cyan", "Violet", "Pink", "Mint", "Amber", "Crimson" };
@@ -74,6 +75,27 @@ public final class TuneFlowSettings {
     public String customWeather = "NONE";
     public boolean skyWords = false;    // sky lyrics word by word
 
+    // ---- Kill effects ----
+    public boolean killFx = true;
+    public String killFxId = "lightning";   // KillEffect id or "random"
+    public float killFxStrength = 0.9f;     // 0.2 - 1.5
+    public float killFxSpeed = 1.0f;        // 0.5 - 2
+    public boolean killFxCustomColor = false;
+    public int killFxColor = 0xFFFF5A5F;
+    public KillTargets killFxTargets = KillTargets.ALL;
+
+    // ---- Cosmetics (one item per slot; empty = none) ----
+    public boolean cosmetics = true;
+    public String cosHead = "", cosFace = "", cosBack = "", cosShoulder = "", cosPet = "";
+    public float cosSize = 1.0f;            // 0.5 - 2
+    public boolean cosTint = false;
+    public int cosColor = 0xFFFFC857;
+    public boolean cosFirstPersonPet = true;
+
+    // ---- Spotify (PKCE: only the public Client ID is stored, never a secret) ----
+    public boolean spotifyEnabled = true;
+    public String spotifyClientId = "";
+
     // ---- Colours ----
     public AccentMode accentMode = AccentMode.ALBUM;
     public int accentPreset = 0;
@@ -106,7 +128,17 @@ public final class TuneFlowSettings {
         pollIntervalMs = clamp(pollIntervalMs, 500, 5000);
         lyricOffsetMs = clamp(lyricOffsetMs, -2000, 2000);
         customAccent = customAccent | 0xFF000000;
+        killFxStrength = clamp(killFxStrength, 0.2f, 1.5f);
+        killFxSpeed = clamp(killFxSpeed, 0.5f, 2f);
+        killFxColor |= 0xFF000000;
+        if (killFxId == null || killFxId.isEmpty()) killFxId = "lightning";
+        cosSize = clamp(cosSize, 0.5f, 2f);
+        cosColor |= 0xFF000000;
+        cosHead = nn(cosHead); cosFace = nn(cosFace); cosBack = nn(cosBack); cosShoulder = nn(cosShoulder); cosPet = nn(cosPet);
+        spotifyClientId = spotifyClientId == null ? "" : spotifyClientId.trim();
     }
+
+    private static String nn(String v) { return v == null ? "" : v.trim(); }
 
     /** Accent used when the album palette is unavailable or the user chose a fixed colour. */
     public int fixedAccent(int albumAccent) {
@@ -132,6 +164,11 @@ public final class TuneFlowSettings {
         skyDay = o.skyDay; skyShuffle = o.skyShuffle; skyEverywhere = o.skyEverywhere; weather = o.weather;
         weatherAmount = o.weatherAmount; customTop = o.customTop; customHorizon = o.customHorizon;
         customLight1 = o.customLight1; customLight2 = o.customLight2; customWeather = o.customWeather; skyWords = o.skyWords;
+        killFx = o.killFx; killFxId = o.killFxId; killFxStrength = o.killFxStrength; killFxSpeed = o.killFxSpeed;
+        killFxCustomColor = o.killFxCustomColor; killFxColor = o.killFxColor; killFxTargets = o.killFxTargets;
+        cosmetics = o.cosmetics; cosHead = o.cosHead; cosFace = o.cosFace; cosBack = o.cosBack; cosShoulder = o.cosShoulder;
+        cosPet = o.cosPet; cosSize = o.cosSize; cosTint = o.cosTint; cosColor = o.cosColor; cosFirstPersonPet = o.cosFirstPersonPet;
+        spotifyEnabled = o.spotifyEnabled; spotifyClientId = o.spotifyClientId;
         accentMode = o.accentMode; accentPreset = o.accentPreset; customAccent = o.customAccent;
         perfMode = o.perfMode; pollIntervalMs = o.pollIntervalMs; lyricOffsetMs = o.lyricOffsetMs;
     }
@@ -220,6 +257,25 @@ public final class TuneFlowSettings {
         customLight2 = (int) parseColor(p.getProperty("customLight2"), 0xFFFF6CD0);
         customWeather = p.getProperty("customWeather", "NONE").trim().toUpperCase();
         skyWords = getb(p, "skyWords", false);
+        killFx = getb(p, "killFx", true);
+        killFxId = p.getProperty("killFxId", "lightning").trim();
+        killFxStrength = getf(p, "killFxStrength", 0.9f);
+        killFxSpeed = getf(p, "killFxSpeed", 1f);
+        killFxCustomColor = getb(p, "killFxCustomColor", false);
+        killFxColor = (int) parseColor(p.getProperty("killFxColor"), 0xFFFF5A5F);
+        killFxTargets = gete(p, "killFxTargets", KillTargets.ALL);
+        cosmetics = getb(p, "cosmetics", true);
+        cosHead = p.getProperty("cosHead", "");
+        cosFace = p.getProperty("cosFace", "");
+        cosBack = p.getProperty("cosBack", "");
+        cosShoulder = p.getProperty("cosShoulder", "");
+        cosPet = p.getProperty("cosPet", "");
+        cosSize = getf(p, "cosSize", 1f);
+        cosTint = getb(p, "cosTint", false);
+        cosColor = (int) parseColor(p.getProperty("cosColor"), 0xFFFFC857);
+        cosFirstPersonPet = getb(p, "cosFirstPersonPet", true);
+        spotifyEnabled = getb(p, "spotifyEnabled", true);
+        spotifyClientId = p.getProperty("spotifyClientId", "");
         accentMode = gete(p, "accentMode", AccentMode.ALBUM);
         accentPreset = geti(p, "accent", 0);
         customAccent = (int) parseColor(p.getProperty("customAccent"), 0xFF9B7BFF);
@@ -272,6 +328,25 @@ public final class TuneFlowSettings {
         p.setProperty("customLight2", String.format("#%06X", customLight2 & 0xFFFFFF));
         p.setProperty("customWeather", customWeather);
         p.setProperty("skyWords", Boolean.toString(skyWords));
+        p.setProperty("killFx", Boolean.toString(killFx));
+        p.setProperty("killFxId", killFxId);
+        p.setProperty("killFxStrength", Float.toString(killFxStrength));
+        p.setProperty("killFxSpeed", Float.toString(killFxSpeed));
+        p.setProperty("killFxCustomColor", Boolean.toString(killFxCustomColor));
+        p.setProperty("killFxColor", String.format("#%06X", killFxColor & 0xFFFFFF));
+        p.setProperty("killFxTargets", killFxTargets.name());
+        p.setProperty("cosmetics", Boolean.toString(cosmetics));
+        p.setProperty("cosHead", cosHead);
+        p.setProperty("cosFace", cosFace);
+        p.setProperty("cosBack", cosBack);
+        p.setProperty("cosShoulder", cosShoulder);
+        p.setProperty("cosPet", cosPet);
+        p.setProperty("cosSize", Float.toString(cosSize));
+        p.setProperty("cosTint", Boolean.toString(cosTint));
+        p.setProperty("cosColor", String.format("#%06X", cosColor & 0xFFFFFF));
+        p.setProperty("cosFirstPersonPet", Boolean.toString(cosFirstPersonPet));
+        p.setProperty("spotifyEnabled", Boolean.toString(spotifyEnabled));
+        p.setProperty("spotifyClientId", spotifyClientId);
         p.setProperty("accentMode", accentMode.name());
         p.setProperty("accent", Integer.toString(accentPreset));
         p.setProperty("customAccent", String.format("#%06X", customAccent & 0xFFFFFF));

@@ -51,6 +51,20 @@ public class Smoke {
     System.out.println("worst sky preset: "+worst);
     System.out.println("sky max fill calls/frame="+maxSky); check("sky budget < 1500", maxSky<1500);
 
+
+    // kill effects + cosmetics: every effect over its whole timeline, at several scales, with extreme settings
+    { var fxs=new com.tuneflow.client.fx.KillFxScene(); DrawContext kc=new DrawContext(); long maxFx=0; String worstFx="";
+      for (var e : com.tuneflow.core.fx.KillEffect.values()) for (float u : new float[]{4f,20f,60f,400f}) for (float str : new float[]{0.2f,1f,1.5f}) for (float q : new float[]{1f,0.45f})
+        for (int i=0;i<=50;i++) { kc.reset(); fxs.draw(kc,e,854,480,i%2==0?427:-300,240,u,i/50f,e.defaultColor,str,i*7,q);
+          if (kc.fills>maxFx){maxFx=kc.fills;worstFx=e+"@"+u+"/"+str;}
+          if (kc.m.depth()!=0||kc.scissor!=0){check("fx balanced "+e,false);break;} }
+      System.out.println("kill fx max fills/frame="+maxFx+" ("+worstFx+")"); check("kill fx budget < 1500", maxFx<1500);
+      long maxCos=0; TuneFlowSettings cs=new TuneFlowSettings();
+      for (var it : com.tuneflow.core.cosmetic.Cosmetics.all()) for (boolean tint : new boolean[]{false,true}) for (float xs : new float[]{0.55f,1f}) { cs.cosTint=tint; kc.reset();
+        com.tuneflow.client.fx.CosmeticArt.draw(kc,it,cs,400,200,it.width*60f/it.cols,xs,1f); maxCos=Math.max(maxCos,kc.fills); }
+      System.out.println("cosmetic max fills/item="+maxCos); check("cosmetic budget < 200", maxCos<200);
+      check("fx balanced overall", kc.m.depth()==0&&kc.scissor==0); }
+
     // full runtime render path (HUD + sky + lyrics via TuneFlowRuntime)
     TuneFlowRuntime.settings.hudMode=HudMode.ALWAYS; TuneFlowRuntime.TRACK.set(tr("Live",true,5000)); DrawContext rc=new DrawContext();
     for (int f=0; f<300; f++){ TuneFlowRuntime.renderHud(rc); Thread.sleep(2); }
@@ -61,10 +75,10 @@ public class Smoke {
       DrawContext.W=size[0]; DrawContext.H=size[1];
       SettingsScreen sc=new SettingsScreen(); sc.width=size[0]; sc.height=size[1]; DrawContext d=new DrawContext();
       for (int f=0; f<30; f++) sc.render(d, size[0]/2, size[1]/2, 0);
-      for (int tab=0; tab<6; tab++) {
+      for (int tab=0; tab<9; tab++) {
         // panel is centred; tab buttons are at local (6..90, 38+26*tab)
         float fit=Math.min(1f,Math.min((size[0]-12f)/440,(size[1]-12f)/262)); float px=(size[0]-440*fit)/2f, py=(size[1]-262*fit)/2f;
-        double mx=px+(30)*fit, my=py+(38+26*tab+8)*fit;
+        double mx=px+(30)*fit, my=py+(38+21*tab+8)*fit;
         sc.mouseClicked(new Click(mx,my,0), false);
         for (int f=0; f<20; f++) sc.render(d,(int)mx,(int)my,0);
         for (int row=0; row<16; row++) { double ry=py+(32+row*23+10)*fit; for (double lxx : new double[]{110+120, 110+250, 110+300}) {

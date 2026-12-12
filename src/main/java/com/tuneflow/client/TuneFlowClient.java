@@ -1,7 +1,11 @@
 package com.tuneflow.client;
 
 import com.tuneflow.client.gui.SettingsScreen;
-import com.tuneflow.client.net.BridgeApi;
+import com.tuneflow.client.fx.WorldFx;
+import com.tuneflow.client.net.SpotifyService;
+import com.tuneflow.client.world.KillTracker;
+import com.tuneflow.core.fx.KillEffect;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.tuneflow.core.settings.TuneFlowSettings;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
@@ -30,7 +34,11 @@ public final class TuneFlowClient implements ClientModInitializer {
         openKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.tuneflow.open_menu", InputUtil.Type.KEYSYM, 75, category));
         peekKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.tuneflow.peek_hud", InputUtil.Type.KEYSYM, -1, category));
 
-        HudElementRegistry.addLast(Identifier.of("tuneflow", "music_hud"), (context, tickCounter) -> TuneFlowRuntime.renderHud(context));
+        HudElementRegistry.addLast(Identifier.of("tuneflow", "music_hud"), (context, tickCounter) -> {
+            WorldFx.tickProgress = tickCounter.getTickProgress(false);
+            TuneFlowRuntime.renderHud(context);
+        });
+        KillTracker.register();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openKey.wasPressed()) {
@@ -39,6 +47,7 @@ public final class TuneFlowClient implements ClientModInitializer {
             while (peekKey.wasPressed()) {
                 TuneFlowRuntime.LIVE.poke();
             }
+            KillTracker.tick(client, WorldFx.INSTANCE);
             TuneFlowRuntime.autosave();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TuneFlowRuntime.saveNow());
@@ -69,17 +78,50 @@ public final class TuneFlowClient implements ClientModInitializer {
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("next").executes(ctx -> {
-                    BridgeApi.control("next");
+                    TuneFlowRuntime.control("next");
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("previous").executes(ctx -> {
-                    BridgeApi.control("previous");
+                    TuneFlowRuntime.control("previous");
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("playpause").executes(ctx -> {
-                    BridgeApi.control("play_pause");
+                    TuneFlowRuntime.control("play_pause");
                     return 1;
                 }))
+                .then(ClientCommandManager.literal("killfx")
+                    .then(ClientCommandManager.literal("play").executes(ctx -> {
+                        WorldFx.INSTANCE.schedulePreview(0.1);
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.argument("effect", StringArgumentType.word()).executes(ctx -> {
+                        String id = StringArgumentType.getString(ctx, "effect");
+                        TuneFlowRuntime.settings.killFxId = id.equals("random") ? "random" : KillEffect.byId(id).id;
+                        TuneFlowRuntime.markDirty();
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow kill effect: " + TuneFlowRuntime.settings.killFxId));
+                        return 1;
+                    })))
+                .then(ClientCommandManager.literal("spotify")
+                    .then(ClientCommandManager.literal("login").executes(ctx -> {
+                        SpotifyService.startLogin();
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow Spotify: " + SpotifyService.message()));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("logout").executes(ctx -> {
+                        SpotifyService.logout();
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow Spotify: logged out"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("status").executes(ctx -> {
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow Spotify: " + SpotifyService.status() + " " + SpotifyService.message()));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("clientid").then(ClientCommandManager.argument("id", StringArgumentType.word()).executes(ctx -> {
+                        TuneFlowRuntime.settings.spotifyClientId = StringArgumentType.getString(ctx, "id").trim();
+                        TuneFlowRuntime.markDirty();
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow Spotify: Client ID saved. Redirect URI to register: " + SpotifyService.REDIRECT));
+                        return 1;
+                    }))))
                 .then(ClientCommandManager.literal("reset").executes(ctx -> {
                     TuneFlowRuntime.settings.resetToDefaults();
                     TuneFlowRuntime.markDirty();

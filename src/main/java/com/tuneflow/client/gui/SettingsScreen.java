@@ -16,6 +16,12 @@ import com.tuneflow.core.perf.PerfGovernor;
 import com.tuneflow.core.settings.TuneFlowSettings;
 import com.tuneflow.core.sky.SkyModel;
 import com.tuneflow.core.sky.SkyPreset;
+import com.tuneflow.core.cosmetic.Cosmetics;
+import com.tuneflow.core.fx.KillEffect;
+import com.tuneflow.client.fx.CosmeticArt;
+import com.tuneflow.client.fx.KillFxScene;
+import com.tuneflow.client.fx.WorldFx;
+import com.tuneflow.client.net.SpotifyService;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
@@ -41,7 +47,8 @@ public final class SettingsScreen extends Screen {
     private static final int GLFW_KEY_K = 75;
 
     private enum Tab {
-        HUD("HUD"), ANIMATION("Animation"), SKY("Sky"), COLORS("Colors"), PERFORMANCE("Performance"), PLAYER("Player");
+        HUD("HUD"), ANIMATION("Animation"), SKY("Sky"), KILL_FX("Kill FX"), COSMETICS("Cosmetics"), SPOTIFY("Spotify"),
+        COLORS("Colors"), PERFORMANCE("Performance"), PLAYER("Player");
         final String label;
         Tab(String l) { label = l; }
     }
@@ -172,15 +179,15 @@ public final class SettingsScreen extends Screen {
 
         // sidebar tabs
         Tab[] tabs = Tab.values();
-        pill.target = tab.ordinal() * 26f;
+        pill.target = tab.ordinal() * 21f;
         int py = HEADER + 10 + Math.round(pill.value);
-        Ui.roundRect(c, 6, py, SIDE - 12, 22, 4, Argb.mulAlpha(acc, 0.20f * oe));
-        c.fill(6, py + 4, 8, py + 18, Argb.mulAlpha(acc, oe));
+        Ui.roundRect(c, 6, py, SIDE - 12, 19, 4, Argb.mulAlpha(acc, 0.20f * oe));
+        c.fill(6, py + 3, 8, py + 16, Argb.mulAlpha(acc, oe));
         for (Tab t : tabs) {
-            int ty = HEADER + 10 + t.ordinal() * 26;
-            boolean hot = inside(lx, ly, 6, ty, SIDE - 12, 22);
+            int ty = HEADER + 10 + t.ordinal() * 21;
+            boolean hot = inside(lx, ly, 6, ty, SIDE - 12, 19);
             int col = t == tab ? 0xFFFFFFFF : (hot ? 0xFFDCE6EE : 0xFF8FA0B0);
-            Ui.text(c, t.label, 16, ty + 7, Argb.mulAlpha(col, oe), t == tab);
+            Ui.text(c, t.label, 16, ty + 5, Argb.mulAlpha(col, oe), t == tab);
         }
         Ui.text(c, "K / /tuneflow", 10, PH - 14, Argb.mulAlpha(0xFF5C6B7A, oe), false);
 
@@ -228,7 +235,7 @@ public final class SettingsScreen extends Screen {
         if (lx < 0 || ly < 0 || lx > PW || ly > PH) { close(); return true; }
         if (inside(lx, ly, PW - 22, 5, 16, 16)) { close(); return true; }
         for (Tab t : Tab.values()) {
-            if (inside(lx, ly, 6, HEADER + 10 + t.ordinal() * 26, SIDE - 12, 22)) {
+            if (inside(lx, ly, 6, HEADER + 10 + t.ordinal() * 21, SIDE - 12, 19)) {
                 if (t != tab) { tab = t; rows = buildRows(t); scroll = 0; scrollTarget = 0; tabFade = 0f; }
                 return true;
             }
@@ -360,6 +367,46 @@ public final class SettingsScreen extends Screen {
                 r.add(slider("Blue", 0, 255, 1, () -> (float) (customGet() & 255), v -> customSet(2, v), v -> Integer.toString(Math.round(v))));
                 r.add(choice("Custom weather", CustomWeather.values(), () -> CustomWeather.of(s.customWeather), v -> s.customWeather = v.name()));
             }
+            case KILL_FX -> {
+                r.add(toggle("Kill effects", () -> s.killFx, v -> s.killFx = v));
+                r.add(new FxChoiceRow());
+                r.add(new KillPreviewRow());
+                r.add(slider("Strength", 0.2f, 1.5f, 0.05f, () -> s.killFxStrength, v -> s.killFxStrength = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Speed", 0.5f, 2f, 0.1f, () -> s.killFxSpeed, v -> s.killFxSpeed = v, v -> String.format("%.1fx", v)));
+                r.add(choice("Triggers on", TuneFlowSettings.KillTargets.values(), () -> s.killFxTargets, v -> s.killFxTargets = v));
+                r.add(toggle("Custom colour", () -> s.killFxCustomColor, v -> s.killFxCustomColor = v));
+                rgb(r, () -> s.killFxColor, v -> { s.killFxColor = v; s.killFxCustomColor = true; });
+                r.add(button("Play in world (closes menu)", () -> { WorldFx.INSTANCE.schedulePreview(0.6); close(); }));
+                r.add(info("Real kills", () -> "effect plays where your victim dies"));
+            }
+            case COSMETICS -> {
+                r.add(toggle("Cosmetics", () -> s.cosmetics, v -> s.cosmetics = v));
+                r.add(new CosPreviewRow());
+                r.add(new SlotRow("Head", Cosmetics.Slot.HEAD, () -> s.cosHead, v -> s.cosHead = v));
+                r.add(new SlotRow("Face", Cosmetics.Slot.FACE, () -> s.cosFace, v -> s.cosFace = v));
+                r.add(new SlotRow("Back", Cosmetics.Slot.BACK, () -> s.cosBack, v -> s.cosBack = v));
+                r.add(new SlotRow("Shoulder", Cosmetics.Slot.SHOULDER, () -> s.cosShoulder, v -> s.cosShoulder = v));
+                r.add(new SlotRow("Pet", Cosmetics.Slot.PET, () -> s.cosPet, v -> s.cosPet = v));
+                r.add(slider("Size", 0.5f, 2f, 0.05f, () -> s.cosSize, v -> s.cosSize = v, v -> String.format("%.2fx", v)));
+                r.add(toggle("Tint main colour", () -> s.cosTint, v -> s.cosTint = v));
+                rgb(r, () -> s.cosColor, v -> { s.cosColor = v; s.cosTint = true; });
+                r.add(toggle("Pet in first person", () -> s.cosFirstPersonPet, v -> s.cosFirstPersonPet = v));
+                r.add(button("Remove all", () -> { s.cosHead = ""; s.cosFace = ""; s.cosBack = ""; s.cosShoulder = ""; s.cosPet = ""; }));
+                r.add(info("Visible", () -> "head/back/face: third person (F5); pet: always"));
+            }
+            case SPOTIFY -> {
+                r.add(toggle("Use Spotify", () -> s.spotifyEnabled, v -> s.spotifyEnabled = v));
+                r.add(info("Status", () -> SpotifyService.status().name().toLowerCase().replace('_', ' ')));
+                r.add(info("Message", () -> Ui.fit(SpotifyService.message().isEmpty() ? "-" : SpotifyService.message(), 175)));
+                r.add(info("Client ID", () -> s.spotifyClientId.isEmpty() ? "not set (/tuneflow spotify clientid <id>)" : s.spotifyClientId.substring(0, Math.min(6, s.spotifyClientId.length())) + "..."));
+                r.add(button("Log in with Spotify", SpotifyService::startLogin));
+                r.add(button("Log out", SpotifyService::logout));
+                r.add(info("Redirect URI", () -> Ui.fit(SpotifyService.REDIRECT, 175)));
+                r.add(new ButtonsRow(new String[] { "Prev", "Play / Pause", "Next" },
+                    new Runnable[] { () -> TuneFlowRuntime.control("previous"), () -> TuneFlowRuntime.control("play_pause"), () -> TuneFlowRuntime.control("next") }));
+                r.add(info("Note", () -> "controls need Spotify Premium"));
+                r.add(info("Note", () -> "reading the song works with free accounts"));
+            }
             case COLORS -> {
                 r.add(choice("Accent source", TuneFlowSettings.AccentMode.values(), () -> s.accentMode, v -> s.accentMode = v));
                 r.add(new SwatchRow());
@@ -384,10 +431,134 @@ public final class SettingsScreen extends Screen {
                 r.add(info("Lyrics", () -> LyricsService.status().name().toLowerCase()));
                 r.add(slider("Lyrics timing", -2000, 2000, 50, () -> (float) s.lyricOffsetMs, v -> s.lyricOffsetMs = Math.round(v), v -> (v > 0 ? "+" : "") + Math.round(v) + " ms"));
                 r.add(new ButtonsRow(new String[] { "Prev", "Play / Pause", "Next" },
-                    new Runnable[] { () -> BridgeApi.control("previous"), () -> BridgeApi.control("play_pause"), () -> BridgeApi.control("next") }));
+                    new Runnable[] { () -> TuneFlowRuntime.control("previous"), () -> TuneFlowRuntime.control("play_pause"), () -> TuneFlowRuntime.control("next") }));
             }
         }
         return r;
+    }
+
+
+    private void rgb(List<Row> r, java.util.function.IntSupplier get, java.util.function.IntConsumer set) {
+        String[] n = { "Red", "Green", "Blue" };
+        for (int ch = 0; ch < 3; ch++) {
+            final int shift = 16 - 8 * ch;
+            r.add(slider(n[ch], 0, 255, 1, () -> (float) ((get.getAsInt() >> shift) & 255), v -> {
+                int cur = get.getAsInt() & 0xFFFFFF;
+                int val = Math.max(0, Math.min(255, Math.round(v)));
+                set.accept(0xFF000000 | (cur & ~(0xFF << shift)) | (val << shift));
+            }, v -> Integer.toString(Math.round(v))));
+        }
+    }
+
+    /** Cycles the kill effect: random + the eight effects. */
+    private final class FxChoiceRow extends Row {
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, "Effect", x, y, a);
+            int arrow = Argb.mulAlpha(Argb.lerp(0xFF6B7B8C, acc, hover), a);
+            Ui.text(c, "<", x + w - 134, y + 6, arrow, false);
+            Ui.text(c, ">", x + w - 12, y + 6, arrow, false);
+            String name = KillEffect.isRandom(s.killFxId) ? "Random" : KillEffect.byId(s.killFxId).label;
+            Ui.textCentered(c, Ui.fit(name, 100), x + w - 70, y + 6, Argb.mulAlpha(0xFFFFFFFF, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            if (lx < x + w - 136) return false;
+            s.killFxId = KillEffect.cycle(s.killFxId, lx < x + w - 70 ? -1 : 1);
+            fxClock = 0;
+            return true;
+        }
+    }
+
+    private double fxClock;
+
+    /** Loops the selected effect on a mannequin so colour / strength / speed changes are visible at once. */
+    private final class KillPreviewRow extends Row {
+        private final KillFxScene fx = new KillFxScene();
+        KillPreviewRow() { h = 112; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            fxClock += dt;
+            KillEffect e;
+            double cycle;
+            if (KillEffect.isRandom(s.killFxId)) {
+                double per = 3.0;
+                int idx = (int) (fxClock / per);
+                e = KillEffect.values()[Math.floorMod(idx, KillEffect.values().length)];
+                cycle = fxClock % per;
+                float p = (float) Math.min(1.0, (cycle * s.killFxSpeed) / e.seconds);
+                paint(c, x, y, w, e, p, a);
+            } else {
+                e = KillEffect.byId(s.killFxId);
+                double dur = e.seconds / s.killFxSpeed;
+                double t = fxClock % (dur + 0.9);
+                paint(c, x, y, w, e, (float) Math.min(1.0, t / dur), a);
+            }
+        }
+        private void paint(DrawContext c, int x, int y, int w, KillEffect e, float p, float a) {
+            c.fill(x, y, x + w, y + h, Argb.of(Math.round(90 * a), 6, 9, 14));
+            float u = 34f, cx = x + w / 2f, cy = y + h / 2f;
+            c.fill(x, Math.round(cy + u * 0.9f), x + w, y + h, Argb.of(Math.round(70 * a), 40, 50, 60));
+            boolean gone = p > 0.3f && (e == KillEffect.SHATTER || e == KillEffect.VOID || e == KillEffect.SHADOWS);
+            if (!gone) { // mannequin
+                c.fill(Math.round(cx - 6), Math.round(cy - u * 0.9f), Math.round(cx + 6), Math.round(cy - u * 0.9f + 12), Argb.mulAlpha(0xFFC8A07A, a));
+                c.fill(Math.round(cx - 7), Math.round(cy - u * 0.9f + 12), Math.round(cx + 7), Math.round(cy + 2), Argb.mulAlpha(0xFF3C7DC8, a));
+                c.fill(Math.round(cx - 7), Math.round(cy + 2), Math.round(cx + 7), Math.round(cy + u * 0.9f), Argb.mulAlpha(0xFF2B3A5A, a));
+            }
+            int color = s.killFxCustomColor ? s.killFxColor : e.defaultColor;
+            fx.draw(c, e, w, h, cx, cy, u, p, color, s.killFxStrength, 1234 + e.ordinal(), 1f);
+        }
+    }
+
+    /** One equipment slot: arrows cycle through the items of that slot (or none). */
+    private final class SlotRow extends Row {
+        final String label; final Cosmetics.Slot slot; final Supplier<String> get; final Consumer<String> set;
+        SlotRow(String l, Cosmetics.Slot sl, Supplier<String> g, Consumer<String> st) { label = l; slot = sl; get = g; set = st; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, label, x, y, a);
+            int arrow = Argb.mulAlpha(Argb.lerp(0xFF6B7B8C, acc, hover), a);
+            Ui.text(c, "<", x + w - 134, y + 6, arrow, false);
+            Ui.text(c, ">", x + w - 12, y + 6, arrow, false);
+            Cosmetics.Item it = Cosmetics.byId(get.get());
+            Ui.textCentered(c, Ui.fit(it == null ? "None" : it.name, 100), x + w - 70, y + 6, Argb.mulAlpha(it == null ? 0xFF8FA0B0 : 0xFFFFFFFF, a), false);
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            if (lx < x + w - 136) return false;
+            set.accept(Cosmetics.cycle(slot, get.get(), lx < x + w - 70 ? -1 : 1));
+            return true;
+        }
+    }
+
+    /** Animated mannequin wearing everything equipped right now (same art and placement maths as in the world). */
+    private final class CosPreviewRow extends Row {
+        CosPreviewRow() { h = 124; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            double t = time;
+            c.fill(x, y, x + w, y + h, Argb.of(Math.round(90 * a), 6, 9, 14));
+            float u = 52f, cx = x + w / 2f - 20, ground = y + h - 8;
+            c.fill(x, Math.round(ground), x + w, y + h, Argb.of(Math.round(70 * a), 40, 50, 60));
+            drawEquipped(c, Cosmetics.byId(s.cosBack), cx, ground, u, t, a);
+            // mannequin (front view): head, torso, legs
+            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 1.8f * u), Math.round(cx + 0.25f * u), Math.round(ground - 1.3f * u), Argb.mulAlpha(0xFFC8A07A, a));
+            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 1.3f * u), Math.round(cx + 0.25f * u), Math.round(ground - 0.65f * u), Argb.mulAlpha(0xFF3C7DC8, a));
+            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 0.65f * u), Math.round(cx + 0.25f * u), Math.round(ground), Argb.mulAlpha(0xFF2B3A5A, a));
+            c.fill(Math.round(cx - 0.12f * u), Math.round(ground - 1.62f * u), Math.round(cx - 0.06f * u), Math.round(ground - 1.54f * u), Argb.mulAlpha(0xFF111111, a));
+            c.fill(Math.round(cx + 0.06f * u), Math.round(ground - 1.62f * u), Math.round(cx + 0.12f * u), Math.round(ground - 1.54f * u), Argb.mulAlpha(0xFF111111, a));
+            if (!s.cosmetics) { Ui.textCentered(c, "cosmetics are off", Math.round(cx), Math.round(y + 6), Argb.mulAlpha(0xFF8FA0B0, a), false); return; }
+            drawEquipped(c, Cosmetics.byId(s.cosHead), cx, ground, u, t, a);
+            drawEquipped(c, Cosmetics.byId(s.cosFace), cx, ground, u, t, a);
+            drawEquipped(c, Cosmetics.byId(s.cosShoulder), cx, ground, u, t, a);
+            Cosmetics.Item pet = Cosmetics.byId(s.cosPet);
+            if (pet != null) {
+                float px = cx + 1.5f * u, py = ground - 0.6f * u + (float) Math.sin(t * 2.0) * 3f;
+                c.fill(Math.round(px - 10), Math.round(ground - 1), Math.round(px + 10), Math.round(ground + 1), Argb.of(Math.round(60 * a), 0, 0, 0));
+                CosmeticArt.draw(c, pet, s, px, py, pet.width * s.cosSize * u / pet.cols, 1f, a);
+            }
+        }
+        private void drawEquipped(DrawContext c, Cosmetics.Item it, float cx, float ground, float u, double t, float a) {
+            if (it == null || !s.cosmetics) return;
+            double bob = it.anim == Cosmetics.Anim.BOB ? Math.sin(t * 2.4) * 0.04 : 0;
+            float xs = it.anim == Cosmetics.Anim.FLAP ? 0.55f + 0.45f * (float) Math.abs(Math.cos(t * 2.2)) : 1f;
+            float al = it.anim == Cosmetics.Anim.FLICKER ? 0.75f + 0.25f * (float) Math.sin(t * 17) : 1f;
+            CosmeticArt.draw(c, it, s, cx + it.right * u, ground - (float) (it.up + bob) * u, it.width * s.cosSize * u / it.cols, xs, al * a);
+        }
     }
 
     private enum CustomTarget { TOP, HORIZON, LIGHT_1, LIGHT_2 }

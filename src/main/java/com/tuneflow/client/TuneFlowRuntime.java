@@ -5,6 +5,8 @@ import com.tuneflow.client.hud.HudView;
 import com.tuneflow.client.hud.SkyOverlay;
 import com.tuneflow.client.net.BridgeApi;
 import com.tuneflow.client.net.LyricsService;
+import com.tuneflow.client.net.SpotifyService;
+import com.tuneflow.client.fx.WorldFx;
 import com.tuneflow.core.lyrics.Lyrics;
 import com.tuneflow.core.media.PlaybackClock;
 import com.tuneflow.core.media.TrackSnapshot;
@@ -55,6 +57,7 @@ public final class TuneFlowRuntime {
     public static void init(Path configDir) {
         configFile = configDir.resolve("tuneflow.properties");
         settings = TuneFlowSettings.load(configFile);
+        SpotifyService.init(configDir);
         poller = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "TuneFlow-Poller");
             t.setDaemon(true);
@@ -66,7 +69,12 @@ public final class TuneFlowRuntime {
     private static void poll() {
         long delay = settings.pollIntervalMs;
         try {
-            TrackSnapshot t = BridgeApi.readNowPlaying();
+            TrackSnapshot t = null;
+            if (settings.spotifyEnabled && SpotifyService.loggedIn()) {
+                t = SpotifyService.read();           // Spotify Web API; null = unreadable right now -> fall back to the bridge
+                delay = Math.max(delay, 2000);       // stay well inside Spotify's rate limits (position is extrapolated between polls)
+            }
+            if (t == null) t = BridgeApi.readNowPlaying();
             TRACK.set(t);
             LyricsService.requestFor(t);
             if (!t.connected) delay = Math.max(delay, 2500); // phone not reachable: poll gently
@@ -75,6 +83,12 @@ public final class TuneFlowRuntime {
         } finally {
             try { poller.schedule(TuneFlowRuntime::poll, delay, TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
         }
+    }
+
+    /** Media control: Spotify when logged in and enabled, otherwise the Android bridge. */
+    public static void control(String action) {
+        if (settings.spotifyEnabled && SpotifyService.loggedIn()) SpotifyService.control(action);
+        else BridgeApi.control(action);
     }
 
     // ------------------------------------------------------------------ settings persistence
@@ -128,6 +142,7 @@ public final class TuneFlowRuntime {
         clockSec += dt;
 
         MinecraftClient mc = MinecraftClient.getInstance();
+        WorldFx.INSTANCE.tickClock(clockSec);
         if (mc.currentScreen instanceof SettingsScreen) return; // the settings screen draws its own live preview
 
         TrackSnapshot t = TRACK.get();
@@ -159,6 +174,10 @@ public final class TuneFlowRuntime {
             SKY_OVERLAY.drawSkyLyrics(ctx, sw, sh, st, lyrics, lyricPos, s, LIVE.accent(), dt);
         } else {
             SKY.disable();
+        }
+
+        if (player != null && world != null) {
+            WorldFx.INSTANCE.render(ctx, sw, sh, clockSec, dt, s, perf); // kill effects + in-world cosmetics
         }
 
         LIVE.draw(ctx, sw, sh, pos, CLOCK.durationMs(), lyrics, LyricsService.status(), s, perf);

@@ -28,7 +28,7 @@ public final class CoreTests {
 
     public static void main(String[] args) throws Exception {
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
-        hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets();
+        hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets(); projector(); killFx(); cosmetics(); spotify();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -418,6 +418,107 @@ public final class CoreTests {
         bad.skySpeed = 99; bad.skyStrength = -3; bad.skyPreset = "";
         bad.normalize();
         check("sky settings clamp", bad.skySpeed == 3f && bad.skyStrength == 0.1f && bad.skyPreset.equals("music"));
+    }
+
+    static void projector() {
+        float[] o = new float[4];
+        var P = com.tuneflow.core.world.Projector.class;
+        boolean ahead = com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, 0, 0, 10, o);
+        check("point straight ahead projects to the screen centre", ahead && Math.abs(o[0] - 427) < 0.01f && Math.abs(o[1] - 240) < 0.01f);
+        check("depth and scale are sane", Math.abs(o[3] - 10) < 0.01f && o[2] > 0);
+        com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, -2, 0, 10, o); // yaw 0 faces +Z, west (-X) is to the right
+        check("west of a south-facing camera is on the right", o[0] > 427);
+        com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, 0, 2, 10, o);
+        check("a point above projects above the centre", o[1] < 240);
+        check("points behind the camera are rejected", !com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, 0, 0, -5, o));
+        com.tuneflow.core.world.Projector.project(0, 0, 0, 90, 0, 70, 854, 480, -10, 0, 0, o); // yaw 90 faces -X
+        check("yaw 90 faces -X", Math.abs(o[0] - 427) < 0.01f);
+        com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, 0, 0, 5, o);
+        float near = o[2];
+        com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 70, 854, 480, 0, 0, 20, o);
+        check("closer targets are drawn larger", near > o[2] * 3.9f);
+        check("vertical fov edge: point at half-fov lands on the screen edge",
+            com.tuneflow.core.world.Projector.project(0, 0, 0, 0, 0, 90, 854, 480, 0, 10, 10, o) && Math.abs(o[1]) < 0.5f);
+    }
+
+    static void killFx() {
+        check("eight kill effects", com.tuneflow.core.fx.KillEffect.values().length == 8);
+        check("byId round trip", com.tuneflow.core.fx.KillEffect.byId("giant_hand") == com.tuneflow.core.fx.KillEffect.GIANT_HAND);
+        String id = "random";
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 9; i++) { id = com.tuneflow.core.fx.KillEffect.cycle(id, 1); seen.add(id); }
+        check("cycling visits random + all eight then wraps", seen.size() == 9 && com.tuneflow.core.fx.KillEffect.cycle("shatter", 1).equals("random"));
+        com.tuneflow.core.fx.FxManager m = new com.tuneflow.core.fx.FxManager();
+        for (int i = 0; i < 20; i++) m.spawn(com.tuneflow.core.fx.KillEffect.FLAMES, 0, 0, 0, 1.8f, 0, i);
+        check("active effects are bounded", m.list().size() == com.tuneflow.core.fx.FxManager.MAX_ACTIVE);
+        m.prune(100, 1f);
+        check("finished effects are removed", m.list().isEmpty());
+        var inst = m.spawn(com.tuneflow.core.fx.KillEffect.CLAWS, 0, 0, 0, 1.8f, 10, 1);
+        check("progress runs 0..1 over the duration", inst.progress(10, 1f) == 0f && inst.progress(10 + 0.45, 1f) > 0.4f && inst.progress(99, 1f) == 1f);
+        TuneFlowSettings s = new TuneFlowSettings();
+        s.killFxId = "void"; s.killFxStrength = 9f; s.killFxCustomColor = true; s.killFxColor = 0x112233; s.killFxTargets = TuneFlowSettings.KillTargets.PLAYERS;
+        java.util.Properties p = new java.util.Properties(); s.writeTo(p);
+        TuneFlowSettings r = new TuneFlowSettings(); r.readFrom(p);
+        check("kill fx settings round-trip + clamp", r.killFxId.equals("void") && r.killFxStrength == 1.5f && r.killFxCustomColor
+            && (r.killFxColor & 0xFFFFFF) == 0x112233 && r.killFxTargets == TuneFlowSettings.KillTargets.PLAYERS);
+    }
+
+    static void cosmetics() {
+        var all = com.tuneflow.core.cosmetic.Cosmetics.all();
+        check("at least 20 cosmetics", all.size() >= 20);
+        boolean rect = true, ids = true, chars = true;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (var it : all) {
+            ids &= seen.add(it.id);
+            for (String row : it.rows) {
+                rect &= row.length() == it.cols;
+                for (char ch : row.toCharArray()) chars &= ch == '.' || (ch >= 'a' && ch <= 'e' && it.palette[ch - 'a'] != 0xFF000000);
+            }
+        }
+        check("cosmetic ids unique", ids);
+        check("every art grid is rectangular", rect);
+        check("art only uses defined palette entries", chars);
+        for (var sl : com.tuneflow.core.cosmetic.Cosmetics.Slot.values())
+            check("slot " + sl + " has items", !com.tuneflow.core.cosmetic.Cosmetics.forSlot(sl).isEmpty());
+        String cur = "";
+        java.util.Set<String> cyc = new java.util.HashSet<>();
+        int n = com.tuneflow.core.cosmetic.Cosmetics.forSlot(com.tuneflow.core.cosmetic.Cosmetics.Slot.HEAD).size();
+        for (int i = 0; i < n; i++) { cur = com.tuneflow.core.cosmetic.Cosmetics.cycle(com.tuneflow.core.cosmetic.Cosmetics.Slot.HEAD, cur, 1); cyc.add(cur); }
+        check("cycling a slot visits every item then returns to none",
+            cyc.size() == n && com.tuneflow.core.cosmetic.Cosmetics.cycle(com.tuneflow.core.cosmetic.Cosmetics.Slot.HEAD, cur, 1).isEmpty());
+        check("cycling backwards from none wraps to the last item",
+            !com.tuneflow.core.cosmetic.Cosmetics.cycle(com.tuneflow.core.cosmetic.Cosmetics.Slot.PET, "", -1).isEmpty());
+        TuneFlowSettings s = new TuneFlowSettings();
+        s.cosHead = "halo"; s.cosBack = "angel_wings"; s.cosPet = "slime"; s.cosSize = 5f; s.cosTint = true; s.cosColor = 0x445566;
+        java.util.Properties p = new java.util.Properties(); s.writeTo(p);
+        TuneFlowSettings r = new TuneFlowSettings(); r.readFrom(p);
+        check("cosmetic settings round-trip + clamp", r.cosHead.equals("halo") && r.cosBack.equals("angel_wings") && r.cosPet.equals("slime")
+            && r.cosSize == 2f && r.cosTint && (r.cosColor & 0xFFFFFF) == 0x445566 && r.cosFace.isEmpty());
+        int slots = 0;
+        for (var sl : com.tuneflow.core.cosmetic.Cosmetics.Slot.values()) slots++;
+        check("five equipment slots", slots == 5);
+    }
+
+    static void spotify() {
+        // RFC 7636 appendix B test vector
+        check("PKCE challenge matches the RFC 7636 test vector",
+            com.tuneflow.core.spotify.Pkce.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").equals("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
+        String v = com.tuneflow.core.spotify.Pkce.newVerifier();
+        check("verifier length and alphabet valid", v.length() >= 43 && v.length() <= 128 && v.matches("[A-Za-z0-9\\-._~]+"));
+        check("verifiers are random", !v.equals(com.tuneflow.core.spotify.Pkce.newVerifier()));
+        String body = "{\"is_playing\":true,\"progress_ms\":12345,\"item\":{\"name\":\"Song A\",\"duration_ms\":200000,"
+            + "\"artists\":[{\"name\":\"X\"},{\"name\":\"Y\"}],\"album\":{\"name\":\"Alb\",\"images\":["
+            + "{\"url\":\"https://i/640\",\"width\":640},{\"url\":\"https://i/300\",\"width\":300},{\"url\":\"https://i/64\",\"width\":64}]}}}";
+        var t = com.tuneflow.core.spotify.SpotifyJson.parsePlayer(body, 0);
+        check("now-playing JSON parses", t != null && t.title.equals("Song A") && t.artist.equals("X, Y") && t.album.equals("Alb")
+            && t.positionMs == 12345 && t.durationMs == 200000 && t.isPlaying() && t.hasTrack());
+        check("picks the 300px cover", t != null && "https://i/300".equals(t.artUrl));
+        check("paused state parsed", com.tuneflow.core.spotify.SpotifyJson.parsePlayer(body.replace("true", "false"), 0).state.equals("paused"));
+        check("garbage / empty / ad responses are null", com.tuneflow.core.spotify.SpotifyJson.parsePlayer("not json", 0) == null
+            && com.tuneflow.core.spotify.SpotifyJson.parsePlayer("", 0) == null && com.tuneflow.core.spotify.SpotifyJson.parsePlayer("{\"item\":null}", 0) == null);
+        var tk = com.tuneflow.core.spotify.SpotifyJson.parseToken("{\"access_token\":\"A\",\"expires_in\":3600}", 1000, "OLD");
+        check("token parse keeps old refresh token when none is returned", tk != null && tk.access.equals("A") && tk.refresh.equals("OLD") && tk.expiresAtMs == 1000 + 3_600_000L - 30_000L);
+        check("bad token body is null", com.tuneflow.core.spotify.SpotifyJson.parseToken("{}", 0, null) == null);
     }
 
     static boolean tryFrames(PerfGovernor g) { g.frame(0f); g.frame(-1f); g.frame(5f); return Float.isFinite(g.fps()); }
