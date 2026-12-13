@@ -19,6 +19,9 @@ public final class TrackSnapshot {
     public String coverUrl;
     /** Optional diagnostic from the Android companion when nothing can be read (e.g. notification_access_missing, no_media_session). */
     public String reason;
+    /** Companion-reported separate stages (null = old companion). */
+    public Boolean notificationAccess;
+    public int sessions;
 
     public String displayTitle() {
         return title == null || title.isBlank() ? "No track playing" : title;

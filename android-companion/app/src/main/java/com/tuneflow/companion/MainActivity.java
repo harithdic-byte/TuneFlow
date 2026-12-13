@@ -85,14 +85,15 @@ public final class MainActivity extends Activity {
     }
 
     private void refresh() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("Notification access: ").append(accessGranted() ? "GRANTED" : "NOT granted").append('\n');
-        for (String l : Bridge.describe()) sb.append(l).append('\n');
-        sb.append('\n');
+        final boolean acc = accessGranted();
         new Thread(() -> {
-            String self = Bridge.selfTest();
-            String snap = Bridge.snapshotJson();
-            ui.post(() -> status.setText(sb + "Self-test (connect to 127.0.0.1:" + Bridge.PORT + " like the game does): " + self + "\n\nLive reading:\n" + snap));
+            StringBuilder sb = new StringBuilder();
+            sb.append("Notification access: ").append(acc ? "GRANTED" : "NOT granted").append('\n');
+            for (String l : Bridge.describe()) sb.append(l).append('\n');
+            sb.append("\nDiagnostics (real tests, each stage separate):\n");
+            for (String l : Bridge.diagnose()) sb.append(l).append('\n');
+            sb.append("\nLive reading:\n").append(Bridge.snapshotJson());
+            ui.post(() -> status.setText(sb.toString()));
         }).start();
     }
 }

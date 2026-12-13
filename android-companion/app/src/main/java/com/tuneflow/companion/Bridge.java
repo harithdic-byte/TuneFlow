@@ -39,7 +39,19 @@ final class Bridge {
     static final int PORT = 38765;
     private static final String SPOTIFY = "com.spotify.music";
 
-    private static volatile ServerSocket server;
+    // ---- server state. "Running" is only ever reported after the socket really bound AND a loopback request succeeded.
+    private static final class Listener {
+        final String label;            // "IPv4 127.0.0.1" / "IPv6 ::1"
+        volatile ServerSocket socket;
+        volatile String error = "";    // bind error, empty when bound
+        volatile boolean selfOk;       // a real HTTP request to this address succeeded
+        volatile String selfInfo = "not tested";
+        Listener(String l) { label = l; }
+        boolean listening() { return socket != null && !socket.isClosed() && socket.isBound(); }
+    }
+
+    private static final Listener V4 = new Listener("IPv4 127.0.0.1");
+    private static final Listener V6 = new Listener("IPv6 ::1");
     private static Context app;
     private static final ExecutorService POOL = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "TuneFlow-Bridge");
@@ -49,15 +61,40 @@ final class Bridge {
     private static volatile String lastArtKey = "";
     private static volatile byte[] lastArt = new byte[0];
     private static volatile byte[] lastCover = new byte[0];
+    private static volatile long lastGameRequestMs;      // last request from anything other than our own self-test
+    private static volatile int gameRequests;
+    private static volatile String lastGameRemote = "";
+    private static volatile long startedMs;
 
     private Bridge() {}
 
+    /**
+     * Binds the loopback port explicitly on IPv4 127.0.0.1 (what the game connects to) and, best effort, on IPv6 ::1.
+     * Do NOT use InetAddress.getLoopbackAddress(): on Android it can resolve to ::1, which leaves 127.0.0.1 refusing
+     * connections even though the server "is running".
+     */
     static synchronized void start(Context ctx) {
         app = ctx.getApplicationContext();
-        if (server != null && !server.isClosed()) return;
+        if (startedMs == 0) startedMs = System.currentTimeMillis();
+        bind(V4, new byte[] { 127, 0, 0, 1 });
+        bind(V6, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 });
+        if (!V4.listening()) {
+            // port busy or bind refused: retry shortly instead of giving up for good
+            POOL.execute(() -> {
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+                if (app != null) start(app);
+            });
+        }
+    }
+
+    private static void bind(final Listener l, byte[] addr) {
+        if (l.listening()) return;
         try {
-            final ServerSocket ss = new ServerSocket(PORT, 16, InetAddress.getLoopbackAddress());
-            server = ss;
+            final ServerSocket ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(new java.net.InetSocketAddress(InetAddress.getByAddress(addr), PORT), 16);
+            l.socket = ss;
+            l.error = "";
             POOL.execute(() -> {
                 while (!ss.isClosed()) {
                     try {
@@ -68,40 +105,76 @@ final class Bridge {
                     }
                 }
             });
+            POOL.execute(() -> verify(l));
         } catch (Exception e) {
-            server = null;
-            lastError = e.getClass().getSimpleName() + ": " + e.getMessage();   // usually "Address already in use"
-            // another instance (or a stale socket) holds the port: retry shortly instead of giving up for good
-            POOL.execute(() -> {
-                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
-                if (app != null) start(app);
-            });
+            l.socket = null;
+            l.error = e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
 
-    private static volatile String lastError = "";
+    /** Proves the listener works by making a real HTTP request to it. */
+    private static void verify(Listener l) {
+        l.selfInfo = httpSelf(l == V4 ? "127.0.0.1" : "::1");
+        l.selfOk = l.selfInfo.startsWith("OK");
+    }
 
-    /** Connects to our own port exactly like the game does and reads /ping. */
-    static String selfTest() {
+    /** True only when the IPv4 loopback listener is bound and answered a real request (what Minecraft connects to). */
+    static boolean running() { return V4.listening() && V4.selfOk; }
+
+    /** HTTP GET /ping to our own server, exactly as a client would do it. */
+    private static String httpSelf(String host) {
+        long t0 = System.nanoTime();
         try (Socket so = new Socket()) {
-            so.connect(new java.net.InetSocketAddress("127.0.0.1", PORT), 1500);
-            so.setSoTimeout(2000);
+            so.connect(new java.net.InetSocketAddress(InetAddress.getByName(host), PORT), 1500);
+            so.setSoTimeout(2500);
             OutputStream o = so.getOutputStream();
-            o.write("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            o.write(("GET /ping HTTP/1.1\r\nHost: " + host + "\r\nX-TuneFlow-Self: 1\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             o.flush();
             InputStream in = so.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] tmp = new byte[1024];
             for (int n; (n = in.read(tmp)) > 0; ) bo.write(tmp, 0, n);
-            byte[] buf = bo.toByteArray();
-            String r = new String(buf, StandardCharsets.UTF_8);
-            return r.startsWith("HTTP/1.1 200") ? "OK, answered " + buf.length + " bytes" : "connected but unexpected reply: " + r.substring(0, Math.min(40, r.length()));
+            String r = new String(bo.toByteArray(), StandardCharsets.UTF_8);
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            return r.startsWith("HTTP/1.1 200") ? "OK (" + ms + " ms)" : "connected but unexpected reply: " + r.substring(0, Math.min(40, r.length()));
         } catch (Exception e) {
             return "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
 
-    static boolean running() { return server != null && !server.isClosed(); }
+    /** Full diagnostic run, PASS/FAIL per stage, shown on the app screen. */
+    static List<String> diagnose() {
+        List<String> l = new ArrayList<>();
+        String v4 = httpSelf("127.0.0.1");
+        V4.selfInfo = v4; V4.selfOk = v4.startsWith("OK");
+        String v6 = httpSelf("::1");
+        V6.selfInfo = v6; V6.selfOk = v6.startsWith("OK");
+        l.add(line(V4.listening() || V6.listening(), "Server Bind", "IPv4: " + (V4.listening() ? "bound" : "FAILED " + V4.error) + " | IPv6: " + (V6.listening() ? "bound" : "not bound " + V6.error)));
+        l.add(line(V4.listening(), "Server Listening (127.0.0.1:" + PORT + ")", V4.listening() ? "yes" : "no - the game connects to 127.0.0.1, so it will be refused"));
+        l.add(line(V4.selfOk, "Local HTTP Request 127.0.0.1", v4));
+        l.add(line(V6.selfOk, "Local HTTP Request ::1 (optional)", v6));
+        long ago = lastGameRequestMs == 0 ? -1 : (System.currentTimeMillis() - lastGameRequestMs) / 1000;
+        l.add(line(ago >= 0 && ago < 15, "Minecraft Connection", ago < 0 ? "no request from the game yet" : gameRequests + " requests, last " + ago + " s ago from " + lastGameRemote));
+        boolean acc = notificationAccess();
+        l.add(line(acc, "Notification Access", acc ? "granted" : "NOT granted: Settings > Notification access > TuneFlow Companion"));
+        Pick p = pick();
+        l.add(line(p.controller != null, "MediaSession", p.controller != null ? "active: " + p.controller.getPackageName() + " (" + p.sessions + " session(s))"
+            : p.reason.equals("no_media_session") ? "none yet - the server is fine, start playing in Spotify" : p.reason));
+        boolean meta = p.controller != null && p.controller.getMetadata() != null && p.controller.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) != null;
+        l.add(line(meta, "Spotify Metadata", meta ? "title/artist readable" : "no title in the session"));
+        String json = snapshotJson();
+        l.add(line(json.contains("\"title\":\""), "Now Playing Response", json.length() > 160 ? json.substring(0, 160) + "..." : json));
+        return l;
+    }
+
+    private static String line(boolean ok, String name, String info) { return (ok ? "PASS  " : "FAIL  ") + name + ": " + info; }
+
+    static boolean notificationAccess() {
+        try {
+            String flat = android.provider.Settings.Secure.getString(app.getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(app.getPackageName());
+        } catch (Exception e) { return false; }
+    }
 
     // ------------------------------------------------------------------ http
 
@@ -113,7 +186,9 @@ final class Bridge {
             if (line == null) return;
             // Read the remaining request headers. Closing a socket with unread data makes Android/Linux send a TCP RST,
             // which made some HTTP clients (Java's HttpURLConnection in Minecraft) fail even though the answer was sent.
-            for (String h = r.readLine(); h != null && !h.isEmpty(); h = r.readLine()) { /* skip */ }
+            boolean self = false;
+            for (String h = r.readLine(); h != null && !h.isEmpty(); h = r.readLine()) { if (h.startsWith("X-TuneFlow-Self")) self = true; }
+            if (!self) { lastGameRequestMs = System.currentTimeMillis(); gameRequests++; lastGameRemote = String.valueOf(sock.getRemoteSocketAddress()); }
             String[] parts = line.split(" ");
             String target = parts.length > 1 ? parts[1] : "/";
             String path = target, query = "";
@@ -169,6 +244,7 @@ final class Bridge {
     static final class Pick {
         MediaController controller;
         String reason = "";
+        int sessions;
     }
 
     static Pick pick() {
@@ -176,6 +252,7 @@ final class Bridge {
         try {
             MediaSessionManager msm = (MediaSessionManager) app.getSystemService(Context.MEDIA_SESSION_SERVICE);
             List<MediaController> list = msm.getActiveSessions(new ComponentName(app, MediaListenerService.class));
+            p.sessions = list == null ? 0 : list.size();
             if (list == null || list.isEmpty()) { p.reason = "no_media_session"; return p; }
             MediaController best = null;
             int bestScore = -1;
@@ -198,10 +275,11 @@ final class Bridge {
     static String snapshotJson() {
         Pick p = pick();
         if (p.controller == null) {
-            return "{\"connected\":false,\"reason\":" + q(p.reason) + "}";
+            return "{\"connected\":false,\"reason\":" + q(p.reason) + ",\"notificationAccess\":" + notificationAccess() + ",\"sessions\":" + p.sessions + "}";
         }
         MediaController c = p.controller;
         MediaMetadata md = c.getMetadata();
+        if (md == null) return "{\"connected\":false,\"reason\":\"session_without_metadata\",\"notificationAccess\":true,\"sessions\":" + p.sessions + "}";
         PlaybackState ps = c.getPlaybackState();
         String title = first(md.getString(MediaMetadata.METADATA_KEY_TITLE), md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
         String artist = first(md.getString(MediaMetadata.METADATA_KEY_ARTIST), md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
@@ -225,7 +303,7 @@ final class Bridge {
         StringBuilder sb = new StringBuilder(256);
         sb.append("{\"connected\":true,\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
             .append(",\"album\":").append(q(album)).append(",\"packageName\":").append(q(c.getPackageName()))
-            .append(",\"state\":").append(q(state)).append(",\"positionMs\":").append(pos).append(",\"durationMs\":").append(dur);
+            .append(",\"sessions\":").append(p.sessions).append(",\"state\":").append(q(state)).append(",\"positionMs\":").append(pos).append(",\"durationMs\":").append(dur);
         if (hasArt) sb.append(",\"artUrl\":").append(q("/art?k=" + key)).append(",\"coverUrl\":").append(q("/cover?k=" + key));
         return sb.append('}').toString();
     }
@@ -349,7 +427,10 @@ final class Bridge {
 
     static List<String> describe() {
         List<String> l = new ArrayList<>();
-        l.add("Bridge server: " + (running() ? "running on 127.0.0.1:" + PORT : "NOT running" + (lastError.isEmpty() ? "" : " (" + lastError + ")")));
+        l.add("Bridge server: " + (running() ? "RUNNING and answering on 127.0.0.1:" + PORT
+            : V4.listening() ? "bound on 127.0.0.1:" + PORT + " but the self-test has not passed yet (" + V4.selfInfo + ")"
+            : "NOT running - bind failed: " + (V4.error.isEmpty() ? "not started yet" : V4.error)));
+        l.add("IPv6 ::1: " + (V6.listening() ? "bound (" + V6.selfInfo + ")" : "not bound (" + V6.error + ")"));
         return l;
     }
 }
