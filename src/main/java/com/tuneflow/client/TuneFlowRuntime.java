@@ -66,15 +66,20 @@ public final class TuneFlowRuntime {
         poller.schedule(TuneFlowRuntime::poll, 0, TimeUnit.MILLISECONDS);
     }
 
+    private static volatile boolean fromBridge = true;
+
     private static void poll() {
         long delay = settings.pollIntervalMs;
         try {
-            TrackSnapshot t = null;
-            if (settings.spotifyEnabled && SpotifyService.loggedIn()) {
-                t = SpotifyService.read();           // Spotify Web API; null = unreadable right now -> fall back to the bridge
-                delay = Math.max(delay, 2000);       // stay well inside Spotify's rate limits (position is extrapolated between polls)
+            // The Android companion reads the real MediaSession, so it works with free Spotify accounts. It is asked FIRST.
+            // The Spotify Web API (optional) is only a fallback: for free accounts it often answers "204 nothing playing"
+            // while a song is audibly playing, which used to hide the companion's data.
+            TrackSnapshot t = BridgeApi.readNowPlaying();
+            fromBridge = t.hasTrack();
+            if (!t.hasTrack() && settings.spotifyEnabled && SpotifyService.loggedIn()) {
+                TrackSnapshot w = SpotifyService.read();
+                if (w != null && w.hasTrack()) { t = w; fromBridge = false; delay = Math.max(delay, 2000); }
             }
-            if (t == null) t = BridgeApi.readNowPlaying();
             TRACK.set(t);
             LyricsService.requestFor(t);
             if (!t.connected) delay = Math.max(delay, 1500); // not reachable: retry every ~1.5 s so it connects soon after the app starts
@@ -87,7 +92,7 @@ public final class TuneFlowRuntime {
 
     /** Media control: Spotify when logged in and enabled, otherwise the Android bridge. */
     public static void control(String action) {
-        if (settings.spotifyEnabled && SpotifyService.loggedIn()) SpotifyService.control(action);
+        if (!fromBridge && settings.spotifyEnabled && SpotifyService.loggedIn()) SpotifyService.control(action);
         else BridgeApi.control(action);
     }
 

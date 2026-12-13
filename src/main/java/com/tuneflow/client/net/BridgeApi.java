@@ -45,13 +45,30 @@ public final class BridgeApi {
         l.add("Requests ok/failed: " + okCount + "/" + failCount + (lastOkMs > 0 ? ", last success " + (now - lastOkMs) / 1000 + "s ago" : ", never succeeded"));
         if (!lastError.isEmpty()) l.add("Last error: " + lastError);
         if (!lastBody.isEmpty()) l.add("Last reply: " + lastBody);
+        l.add("Probe: " + probe());
         l.add("Hint: " + hint());
         return l;
     }
 
+    /** Raw TCP probe of the companion port, to tell "nothing listening" from "blocked" from "slow". */
+    private static String probe() {
+        StringBuilder sb = new StringBuilder();
+        for (String host : new String[] { "127.0.0.1", "localhost" }) {
+            long t0 = System.nanoTime();
+            try (java.net.Socket so = new java.net.Socket()) {
+                so.connect(new java.net.InetSocketAddress(host, 38765), 1200);
+                sb.append(host).append(" connect OK (").append((System.nanoTime() - t0) / 1_000_000).append(" ms); ");
+            } catch (Exception e) {
+                sb.append(host).append(" -> ").append(e.getClass().getSimpleName()).append(": ").append(e.getMessage()).append("; ");
+            }
+        }
+        return sb.toString();
+    }
+
     private static String hint() {
         String e = lastError;
-        if (e.contains("Connection refused") || lastStatus.contains("not running")) return "open the TuneFlow Companion app on the same device and keep it running (disable battery optimisation for it)";
+        if (e.contains("Permission denied") || e.contains("EPERM") || e.contains("Operation not permitted")) return "Android is blocking loopback for the game process; check Battly has network permission";
+        if (e.contains("Connection refused") || lastStatus.contains("not running")) return "nothing is listening on 38765: open TuneFlow Companion once (it must show a 'TuneFlow bridge' notification), allow it to run in the background, and make sure Minecraft and the app are on the same device";
         if (lastStatus.contains("Notification access")) return "Companion app > grant Notification access to TuneFlow Companion";
         if (lastStatus.contains("no music app")) return "start playing in Spotify (or another media app); the companion only reads active media sessions";
         if (e.contains("timed out") || e.contains("Timeout")) return "companion is slow or the phone is throttling it; keep the app in the foreground once";

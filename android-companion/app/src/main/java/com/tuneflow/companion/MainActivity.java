@@ -27,6 +27,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 1);
+        }
+        BridgeService.start(getApplicationContext());
         int pad = (int) (16 * getResources().getDisplayMetrics().density);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -71,7 +76,7 @@ public final class MainActivity extends Activity {
         setContentView(sv);
     }
 
-    @Override protected void onResume() { super.onResume(); Bridge.start(getApplicationContext()); ui.post(tick); }
+    @Override protected void onResume() { super.onResume(); Bridge.start(getApplicationContext()); BridgeService.start(getApplicationContext()); ui.post(tick); }
     @Override protected void onPause() { super.onPause(); ui.removeCallbacks(tick); }
 
     private boolean accessGranted() {
@@ -85,8 +90,9 @@ public final class MainActivity extends Activity {
         for (String l : Bridge.describe()) sb.append(l).append('\n');
         sb.append('\n');
         new Thread(() -> {
+            String self = Bridge.selfTest();
             String snap = Bridge.snapshotJson();
-            ui.post(() -> status.setText(sb + "Live reading:\n" + snap));
+            ui.post(() -> status.setText(sb + "Self-test (connect to 127.0.0.1:" + Bridge.PORT + " like the game does): " + self + "\n\nLive reading:\n" + snap));
         }).start();
     }
 }

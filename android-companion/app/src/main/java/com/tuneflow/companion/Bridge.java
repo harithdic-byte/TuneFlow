@@ -69,7 +69,35 @@ final class Bridge {
                 }
             });
         } catch (Exception e) {
-            server = null; // port busy: another instance is already serving
+            server = null;
+            lastError = e.getClass().getSimpleName() + ": " + e.getMessage();   // usually "Address already in use"
+            // another instance (or a stale socket) holds the port: retry shortly instead of giving up for good
+            POOL.execute(() -> {
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+                if (app != null) start(app);
+            });
+        }
+    }
+
+    private static volatile String lastError = "";
+
+    /** Connects to our own port exactly like the game does and reads /ping. */
+    static String selfTest() {
+        try (Socket so = new Socket()) {
+            so.connect(new java.net.InetSocketAddress("127.0.0.1", PORT), 1500);
+            so.setSoTimeout(2000);
+            OutputStream o = so.getOutputStream();
+            o.write("GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            o.flush();
+            InputStream in = so.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] tmp = new byte[1024];
+            for (int n; (n = in.read(tmp)) > 0; ) bo.write(tmp, 0, n);
+            byte[] buf = bo.toByteArray();
+            String r = new String(buf, StandardCharsets.UTF_8);
+            return r.startsWith("HTTP/1.1 200") ? "OK, answered " + buf.length + " bytes" : "connected but unexpected reply: " + r.substring(0, Math.min(40, r.length()));
+        } catch (Exception e) {
+            return "FAILED " + e.getClass().getSimpleName() + ": " + e.getMessage();
         }
     }
 
@@ -321,7 +349,7 @@ final class Bridge {
 
     static List<String> describe() {
         List<String> l = new ArrayList<>();
-        l.add("Bridge server: " + (running() ? "running on 127.0.0.1:" + PORT : "NOT running"));
+        l.add("Bridge server: " + (running() ? "running on 127.0.0.1:" + PORT : "NOT running" + (lastError.isEmpty() ? "" : " (" + lastError + ")")));
         return l;
     }
 }

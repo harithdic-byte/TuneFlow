@@ -11,6 +11,7 @@ public final class MediaListenerService extends NotificationListenerService {
     public void onListenerConnected() {
         super.onListenerConnected();
         Bridge.start(getApplicationContext());
+        BridgeService.start(getApplicationContext());
     }
 
     @Override
