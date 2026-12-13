@@ -15,12 +15,12 @@ jobs:
       - name: Dump API signatures
         run: |
           set +e
-          FR=$(find ~/.gradle -name 'fabric-rendering-v1*.jar' | grep -v sources | head -1)
           MC=$(find ~/.gradle/caches/fabric-loom/minecraftMaven -name 'minecraft-merged-1.21.11-net.fabricmc.yarn*.jar' | grep -v sources | head -1)
-          echo "MC=$MC"
-          echo "=== render/command + render/state classes"
-          unzip -l "$MC" | awk '{print $4}' | grep -E "net/minecraft/client/render/(command|state)/[A-Za-z]+\.class" | head -150
-          echo "=== javap"
-          for c in net.minecraft.client.render.command.OrderedRenderCommandQueue net.minecraft.client.render.command.RenderCommandQueue net.minecraft.client.render.VertexConsumer net.minecraft.client.render.VertexConsumerProvider net.minecraft.client.util.math.MatrixStack net.minecraft.client.render.Camera net.minecraft.client.render.RenderTickCounter net.minecraft.client.render.RenderLayer net.minecraft.client.render.RenderLayers net.minecraft.client.render.state.WorldRenderState net.minecraft.client.render.state.CameraRenderState net.minecraft.client.render.OverlayTexture net.minecraft.client.render.LightmapTextureManager net.minecraft.client.model.ModelPart net.minecraft.client.model.ModelPartBuilder net.minecraft.client.model.ModelData net.minecraft.client.model.TexturedModelData net.minecraft.client.model.ModelPartData net.minecraft.client.model.Dilation net.minecraft.client.render.entity.model.EntityModel; do echo "--- $c"; javap -public -cp "$MC" $c 2>&1 | head -90; done
-          echo "=== custom geometry search"
-          for c in $(unzip -l "$MC" | awk '{print $4}' | grep -E "net/minecraft/client/render/command/.*\.class" | sed 's/\.class//'); do javap -public -cp "$MC" "${c//\//.}" | grep -iE "Custom|ModelPart|Geometry|Item\(|Text\(" ; done | head -40
+          FR=$(find ~/.gradle -name 'fabric-rendering-v1*.jar' | grep -v sources | head -1)
+          V=$(basename "$FR" .jar | sed 's/fabric-rendering-v1-//')
+          echo "=== javap custom + stack"
+          for c in 'net.minecraft.client.render.command.OrderedRenderCommandQueue$Custom' 'net.minecraft.client.render.command.OrderedRenderCommandQueue$LayeredCustom' 'net.minecraft.client.util.math.MatrixStack$Entry' 'net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents$AfterEntities' 'net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents$EndMain' 'net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents$BeforeTranslucent' 'net.minecraft.client.render.Camera$Projection'; do echo "--- $c"; javap -public -cp "$MC:$FR" "$c" 2>&1 | head -40; done
+          echo "=== fabric sources"
+          curl -sSfL -o /tmp/fr-src.jar "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-rendering-v1/$V/fabric-rendering-v1-$V-sources.jar" && mkdir -p /tmp/frs && cd /tmp/frs && unzip -qo /tmp/fr-src.jar && for f in $(find . -name 'WorldRenderEvents.java' -o -name 'WorldRenderContext.java' -o -name 'AbstractWorldRenderContext.java' -o -name 'WorldTerrainRenderContext.java'); do echo "##### $f"; cat "$f" | grep -vE '^(import|package|$)' | head -200; done
+          echo "=== where AFTER_ENTITIES fires"
+          grep -rn "AFTER_ENTITIES\|afterEntities" /tmp/frs --include=*.java | head; ls /tmp/frs/net/fabricmc/fabric/mixin/client/rendering 2>/dev/null | head -40
