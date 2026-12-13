@@ -63,7 +63,7 @@ public final class SkyScene {
             case LAVA -> lava();
             case FIREWORKS -> fireworks();
             case GRID -> grid();
-            case VORTEX -> vortex();
+            case VORTEX -> { if (!com.tuneflow.client.render3d.World3D.skyActive() || !p.id.equals("black_hole")) vortex(); }
             case CLOUDS -> clouds(p.lightning);
             case SILK -> silk();
             case PULSAR -> pulsar(pulse);

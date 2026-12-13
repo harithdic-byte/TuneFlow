@@ -48,6 +48,7 @@ final class Bridge {
     });
     private static volatile String lastArtKey = "";
     private static volatile byte[] lastArt = new byte[0];
+    private static volatile byte[] lastCover = new byte[0];
 
     private Bridge() {}
 
@@ -82,6 +83,9 @@ final class Bridge {
             BufferedReader r = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.US_ASCII));
             String line = r.readLine();
             if (line == null) return;
+            // Read the remaining request headers. Closing a socket with unread data makes Android/Linux send a TCP RST,
+            // which made some HTTP clients (Java's HttpURLConnection in Minecraft) fail even though the answer was sent.
+            for (String h = r.readLine(); h != null && !h.isEmpty(); h = r.readLine()) { /* skip */ }
             String[] parts = line.split(" ");
             String target = parts.length > 1 ? parts[1] : "/";
             String path = target, query = "";
@@ -99,14 +103,23 @@ final class Bridge {
                     boolean ok = control(param(query, "action"));
                     send(out, ok ? 200 : 409, "application/json", ("{\"ok\":" + ok + "}").getBytes(StandardCharsets.UTF_8));
                 }
+                case "/cover" -> {
+                    byte[] raw = coverFor(param(query, "k"));
+                    if (raw.length == 0) send(out, 404, "text/plain", "no cover".getBytes(StandardCharsets.UTF_8));
+                    else send(out, 200, "application/octet-stream", raw);
+                }
+                case "/", "/ping" -> send(out, 200, "application/json",
+                    ("{\"ok\":true,\"app\":\"TuneFlow Companion\",\"port\":" + PORT + "}").getBytes(StandardCharsets.UTF_8));
                 default -> send(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
             }
+            try { sock.shutdownOutput(); } catch (Exception ignored) { }
+            try { while (sock.getInputStream().read() >= 0) { /* drain until the client closes */ } } catch (Exception ignored) { }
         } catch (Exception ignored) { }
     }
 
     private static void send(OutputStream out, int code, String type, byte[] body) throws Exception {
         String head = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type
-            + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(body);
         out.flush();
@@ -185,27 +198,32 @@ final class Bridge {
         sb.append("{\"connected\":true,\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
             .append(",\"album\":").append(q(album)).append(",\"packageName\":").append(q(c.getPackageName()))
             .append(",\"state\":").append(q(state)).append(",\"positionMs\":").append(pos).append(",\"durationMs\":").append(dur);
-        if (hasArt) sb.append(",\"artUrl\":").append(q("/art?k=" + key));
+        if (hasArt) sb.append(",\"artUrl\":").append(q("/art?k=" + key)).append(",\"coverUrl\":").append(q("/cover?k=" + key));
         return sb.append('}').toString();
     }
 
-    private static boolean loadArt(String key, MediaMetadata md) {
+    /** Art is decoded in the background (a remote cover may take seconds) so /now-playing always answers instantly. */
+    private static boolean loadArt(final String key, final MediaMetadata md) {
         if (key.equals(lastArtKey)) return lastArt.length > 0;
-        byte[] png = new byte[0];
-        try {
-            Bitmap bmp = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-            if (bmp == null) bmp = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
-            if (bmp == null) bmp = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-            if (bmp == null) {
-                String uri = first(md.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI), md.getString(MediaMetadata.METADATA_KEY_ART_URI),
-                    md.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI));
-                if (uri != null && !uri.isEmpty()) bmp = fromUri(Uri.parse(uri));
-            }
-            if (bmp != null) png = toPng(bmp);
-        } catch (Exception ignored) { }
         lastArtKey = key;
-        lastArt = png;
-        return png.length > 0;
+        lastArt = new byte[0];
+        lastCover = new byte[0];
+        POOL.execute(() -> {
+            byte[] png = new byte[0], cover = new byte[0];
+            try {
+                Bitmap bmp = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                if (bmp == null) bmp = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
+                if (bmp == null) bmp = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+                if (bmp == null) {
+                    String uri = first(md.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI), md.getString(MediaMetadata.METADATA_KEY_ART_URI),
+                        md.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI));
+                    if (uri != null && !uri.isEmpty()) bmp = fromUri(Uri.parse(uri));
+                }
+                if (bmp != null) { png = toPng(bmp); cover = toCover(bmp); }
+            } catch (Exception ignored) { }
+            if (key.equals(lastArtKey)) { lastCover = cover; lastArt = png; }
+        });
+        return false;
     }
 
     private static Bitmap fromUri(Uri uri) {
@@ -235,6 +253,23 @@ final class Bridge {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         b.compress(Bitmap.CompressFormat.PNG, 100, o);
         return o.toByteArray();
+    }
+
+    /** 32x32 ARGB, big-endian, 4096 bytes: decoded here so Minecraft (which may lack java.desktop) can use it directly. */
+    private static byte[] toCover(Bitmap b) {
+        Bitmap sm = Bitmap.createScaledBitmap(b, 32, 32, true);
+        int[] px = new int[32 * 32];
+        sm.getPixels(px, 0, 32, 0, 0, 32, 32);
+        byte[] out = new byte[px.length * 4];
+        for (int i = 0; i < px.length; i++) {
+            out[i * 4] = (byte) (px[i] >>> 24); out[i * 4 + 1] = (byte) (px[i] >>> 16);
+            out[i * 4 + 2] = (byte) (px[i] >>> 8); out[i * 4 + 3] = (byte) px[i];
+        }
+        return out;
+    }
+
+    private static byte[] coverFor(String key) {
+        return key.equals(lastArtKey) ? lastCover : new byte[0];
     }
 
     private static byte[] artFor(String key) {

@@ -77,7 +77,7 @@ public final class TuneFlowRuntime {
             if (t == null) t = BridgeApi.readNowPlaying();
             TRACK.set(t);
             LyricsService.requestFor(t);
-            if (!t.connected) delay = Math.max(delay, 2500); // phone not reachable: poll gently
+            if (!t.connected) delay = Math.max(delay, 1500); // not reachable: retry every ~1.5 s so it connects soon after the app starts
         } catch (Throwable e) {
             delay = 3000;
         } finally {

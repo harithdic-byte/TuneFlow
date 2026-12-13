@@ -99,6 +99,9 @@ public final class World3D {
     /** False once the 3D path threw repeatedly; WorldFx then falls back to the old 2D overlay so the mod still works. */
     public static boolean active() { return !failedPermanently; }
 
+    /** True while the 3D black-hole sky is in charge (the flat 2D vortex layer is then not drawn). */
+    public static boolean skyActive() { return !failedPermanently && !SkyHole3D.failed; }
+
     public static void register() {
         WorldRenderEvents.BEFORE_ENTITIES.register(World3D::render);
     }
@@ -121,11 +124,6 @@ public final class World3D {
         ClientPlayerEntity player = mc.player;
         if (player == null || mc.world == null) return;
         WorldFx fxs = WorldFx.INSTANCE;
-        boolean haveFx = !fxs.manager().list().isEmpty();
-        boolean haveCos = s.cosmetics && !player.isSpectator() && (!s.cosHead.isEmpty() || !s.cosFace.isEmpty() || !s.cosBack.isEmpty()
-            || !s.cosShoulder.isEmpty() || !s.cosPet.isEmpty());
-        if (!haveFx && !haveCos) return;
-
         float tp = mc.getRenderTickCounter().getTickProgress(false);
         double now = fxs.clock();
         Vec3d cam = mc.gameRenderer.getCamera().getCameraPos();
@@ -134,6 +132,13 @@ public final class World3D {
         double tx = m.m30(), ty = m.m31(), tz = m.m32();
         boolean stackHasCamera = tx * tx + ty * ty + tz * tz > 0.25;
         double ox = stackHasCamera ? 0 : -cam.x, oy = stackHasCamera ? 0 : -cam.y, oz = stackHasCamera ? 0 : -cam.z;
+
+        SkyHole3D.draw(ctx, mc, s, now, tp, cam, stackHasCamera);   // sky first, so effects and cosmetics draw over it
+
+        boolean haveFx = !fxs.manager().list().isEmpty();
+        boolean haveCos = s.cosmetics && !player.isSpectator() && (!s.cosHead.isEmpty() || !s.cosFace.isEmpty() || !s.cosBack.isEmpty()
+            || !s.cosShoulder.isEmpty() || !s.cosPet.isEmpty());
+        if (!haveFx && !haveCos) return;
 
         // ---- kill effects: follow the victim's live position every frame
         if (haveFx) {
@@ -190,7 +195,7 @@ public final class World3D {
         return LightmapTextureManager.pack(w.getLightLevel(LightType.BLOCK, p), w.getLightLevel(LightType.SKY, p));
     }
 
-    private static void submit(WorldRenderContext ctx, QuadBatch b) {
+    static void submit(WorldRenderContext ctx, QuadBatch b) {
         if (b.solid.count > 0) {
             final QuadBatch.Buf buf = b.solid; final int light = b.light;
             RenderLayer layer = RenderLayers.entityTranslucent(WHITE);

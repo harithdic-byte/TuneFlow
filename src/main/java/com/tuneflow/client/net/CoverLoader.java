@@ -35,7 +35,8 @@ public final class CoverLoader {
     }
 
     static int[] load(String url) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection();
+        boolean local = url.startsWith("http://127.0.0.1");
+        HttpURLConnection c = (HttpURLConnection) (local ? URI.create(url).toURL().openConnection(java.net.Proxy.NO_PROXY) : URI.create(url).toURL().openConnection());
         try {
             c.setConnectTimeout(3000);
             c.setReadTimeout(5000);
@@ -43,6 +44,14 @@ public final class CoverLoader {
             if (c.getResponseCode() != 200) return null;
             byte[] data;
             try (var in = c.getInputStream()) { data = in.readNBytes(3 * 1024 * 1024); }
+            if (url.contains("/cover?")) { // raw 32x32 big-endian ARGB from the companion
+                if (data.length < GRID * GRID * 4) return null;
+                int[] px = new int[GRID * GRID];
+                for (int i = 0; i < px.length; i++) {
+                    px[i] = ((data[i * 4] & 0xFF) << 24) | ((data[i * 4 + 1] & 0xFF) << 16) | ((data[i * 4 + 2] & 0xFF) << 8) | (data[i * 4 + 3] & 0xFF);
+                }
+                return px;
+            }
             BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(data));
             if (img == null) return null;
             int w = img.getWidth(), h = img.getHeight();

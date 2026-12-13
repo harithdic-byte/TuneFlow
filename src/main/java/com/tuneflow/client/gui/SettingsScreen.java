@@ -168,7 +168,7 @@ public final class SettingsScreen extends Screen {
         Ui.text(c, "TUNEFLOW", 12, 10, Argb.mulAlpha(0xFFFFFFFF, oe), true);
         c.fill(12, 21, 12 + Ui.textWidth("TUNEFLOW"), 22, Argb.mulAlpha(acc, oe));
         boolean on = TuneFlowRuntime.TRACK.get().connected;
-        String status = on ? "Music connected" : "Waiting for music source";
+        String status = on ? "Music connected" : Ui.fit("Waiting: " + BridgeApi.status(), 210);
         int dot = on ? 0xFF71E6A1 : 0xFF7F8FA0;
         Ui.textRight(c, status, PW - 30, 10, Argb.mulAlpha(0xFFB8C6D3, oe), false);
         int sx = PW - 30 - Ui.textWidth(status) - 9;

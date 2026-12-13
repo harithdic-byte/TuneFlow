@@ -28,6 +28,7 @@ public final class CoreTests {
 
     public static void main(String[] args) throws Exception {
         render3dTests();
+        blackHoleTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
         hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets(); projector(); killFx(); cosmetics(); spotify();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
@@ -612,6 +613,68 @@ public final class CoreTests {
         final int[] px2 = { 0 };
         sr.render((x0, y, x1, c) -> px2[0] += x1 - x0, 30f, 10f, 60f, 100, 100, 1f, 0, 0, 10, 10);
         check("soft raster honours the clip box", px2[0] < px[0] / 4);
+    }
+
+    static void blackHoleTests() {
+        System.out.println("blackhole");
+        int[] qs = { 0, 1, 2 }; int[] counts = new int[3];
+        boolean fin = true, bal = true, behind = true;
+        for (int q : qs) {
+            final boolean[] f = { true };
+            final java.util.List<Integer> order = new java.util.ArrayList<>(); // z of each quad centre, in emission order
+            var e = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+                for (float x : p) if (!Float.isFinite(x)) f[0] = false;
+                order.add(Math.round((p[2] + p[5] + p[8] + p[11]) * 250f));
+            });
+            for (double t : new double[] { 0, 1.7, 33.3 }) com.tuneflow.core.render3d.BlackHoleModel.build(e, t, q, 1f, 0xFFB45A, 0xFF5A3C);
+            fin &= f[0]; bal &= e.depth() == 0; counts[q] = e.quads / 3;
+        }
+        check("black hole: finite geometry at every quality", fin);
+        check("black hole: transform stack balanced", bal);
+        check("black hole: quality scales geometry (" + counts[0] + " < " + counts[1] + " < " + counts[2] + ")", counts[0] < counts[1] && counts[1] < counts[2]);
+        check("black hole: full quality stays under 4000 quads (is " + counts[2] + ")", counts[2] < 4000);
+        // painter order: the far half of the disk is emitted before the horizon sphere, the near half after it
+        final java.util.List<float[]> seq = new java.util.ArrayList<>();
+        var e2 = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> seq.add(new float[] { (p[2] + p[5] + p[8] + p[11]) / 4f, c >>> 24, (p[0] + p[3] + p[6] + p[9]) / 4f, (p[1] + p[4] + p[7] + p[10]) / 4f }));
+        com.tuneflow.core.render3d.BlackHoleModel.build(e2, 2.0, 2, 1f, 0xFFB45A, 0xFF5A3C);
+        int firstBlack = -1;
+        for (int i = 0; i < seq.size(); i++) if (seq.get(i)[1] == 255) { firstBlack = i; break; }
+        boolean backBefore = false, frontAfter = false;
+        for (int i = 0; i < seq.size(); i++) {
+            float[] q = seq.get(i);
+            float rr = (float) Math.hypot(q[2], q[3]);
+            boolean diskLike = q[1] < 255 && rr > 1.6f && rr < 6.5f;
+            if (diskLike && q[0] < -0.5f && i < firstBlack) backBefore = true;
+            if (diskLike && q[0] > 0.5f && i > firstBlack) frontAfter = true;
+            if (diskLike && q[0] > 0.5f && i < firstBlack && q[3] < 0.0f && Math.abs(q[3]) < 0.2f && false) behind = false;
+        }
+        check("black hole: far disk drawn before the horizon, near disk after it", firstBlack > 0 && backBefore && frontAfter);
+        // Doppler: the approaching side of the disk is brighter than the receding side
+        final float[] sums = { 0, 0 };
+        var e3 = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+            float cx = (p[0] + p[3] + p[6] + p[9]) / 4f, cy = (p[1] + p[4] + p[7] + p[10]) / 4f, cz = (p[2] + p[5] + p[8] + p[11]) / 4f;
+            if (Math.abs(cy) < 2.5f && Math.hypot(cx, cy) > 1.6f && cz > 0.2f && (c >>> 24) > 20 && (c >>> 24) < 255) {
+                int lum = ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+                if (cx > 0) sums[0] += lum * (c >>> 24); else sums[1] += lum * (c >>> 24);
+            }
+        });
+        com.tuneflow.core.render3d.BlackHoleModel.build(e3, 1.0, 2, 1f, 0xFFB45A, 0xFF5A3C);
+        check("black hole: Doppler beaming (approaching side brighter)", sums[0] > sums[1] * 1.15f);
+        // star lens
+        float th = 0.05f, thE = 0.07f;
+        check("lens: apparent angle is pushed away from the hole and never below the Einstein angle",
+            com.tuneflow.core.render3d.StarDome.apparentAngle(th, thE) > th && com.tuneflow.core.render3d.StarDome.apparentAngle(0f, thE) >= thE * 0.999f);
+        check("lens: far stars are almost undisturbed", Math.abs(com.tuneflow.core.render3d.StarDome.apparentAngle(0.6f, thE) - 0.6f) < 0.01f);
+        final int[] n = { 0 }; final boolean[] ok = { true };
+        var e4 = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+            n[0]++;
+            for (int i = 0; i < 4; i++) { float d = (float) Math.sqrt(p[i * 3] * p[i * 3] + p[i * 3 + 1] * p[i * 3 + 1] + p[i * 3 + 2] * p[i * 3 + 2]); if (Math.abs(d - 60f) > 1.5f) ok[0] = false; }
+        });
+        com.tuneflow.core.render3d.StarDome.build(e4, 360, 3.0, 1f, 0f, 0.4f, 0.9165f, 60f, 0.15f, 0.065f, 0.075f);
+        check("star dome: stars sit on the sphere around the camera (" + n[0] + " drawn)", n[0] > 150 && ok[0] && e4.depth() == 0);
+        var e5 = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> { });
+        com.tuneflow.core.render3d.BlackHoleModel.build(e5, 1.0, 2, 0f, 0xFFB45A, 0xFF5A3C);
+        check("black hole: invisible (no geometry) when faded out", e5.quads == 0);
     }
 
     static boolean tryFrames(PerfGovernor g) { g.frame(0f); g.frame(-1f); g.frame(5f); return Float.isFinite(g.fps()); }

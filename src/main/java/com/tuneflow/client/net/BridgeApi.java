@@ -25,11 +25,40 @@ public final class BridgeApi {
     });
 
     private static volatile String lastStatus = "not checked yet";
+    private static volatile String lastError = "";
+    private static volatile String lastBody = "";
+    private static volatile long lastOkMs, lastTryMs;
+    private static volatile int okCount, failCount;
+    private static volatile String lastLogged = "";
 
     private BridgeApi() {}
 
     /** Human readable state of the Android companion link, for the settings screen. */
     public static String status() { return lastStatus; }
+
+    /** Multi-line report for /tuneflow diag. */
+    public static java.util.List<String> diagnostics() {
+        java.util.List<String> l = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+        l.add("Address: " + BASE + "/now-playing  (Spotify OAuth uses 38766, not this port)");
+        l.add("State: " + lastStatus);
+        l.add("Requests ok/failed: " + okCount + "/" + failCount + (lastOkMs > 0 ? ", last success " + (now - lastOkMs) / 1000 + "s ago" : ", never succeeded"));
+        if (!lastError.isEmpty()) l.add("Last error: " + lastError);
+        if (!lastBody.isEmpty()) l.add("Last reply: " + lastBody);
+        l.add("Hint: " + hint());
+        return l;
+    }
+
+    private static String hint() {
+        String e = lastError;
+        if (e.contains("Connection refused") || lastStatus.contains("not running")) return "open the TuneFlow Companion app on the same device and keep it running (disable battery optimisation for it)";
+        if (lastStatus.contains("Notification access")) return "Companion app > grant Notification access to TuneFlow Companion";
+        if (lastStatus.contains("no music app")) return "start playing in Spotify (or another media app); the companion only reads active media sessions";
+        if (e.contains("timed out") || e.contains("Timeout")) return "companion is slow or the phone is throttling it; keep the app in the foreground once";
+        if (e.contains("reset") || e.contains("EOF")) return "install the newest TuneFlow-Companion.apk (older builds closed the socket too early)";
+        if (lastStatus.startsWith("connected")) return "all good";
+        return "if Minecraft and the companion run on different devices, 127.0.0.1 will not reach it - they must be on the same device";
+    }
 
     private static String describe(String reason) {
         if (reason == null || reason.isEmpty()) return "companion reachable, nothing playing";
@@ -40,28 +69,53 @@ public final class BridgeApi {
         };
     }
 
+    private static void fail(String status, Throwable e) {
+        lastStatus = status;
+        lastError = e == null ? "" : e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+        failCount++;
+        if (!status.equals(lastLogged)) { // log only when the state changes, never spam
+            lastLogged = status;
+            org.slf4j.LoggerFactory.getLogger("TuneFlow").warn("Companion link: {} {}", status, lastError);
+        }
+    }
+
     public static TrackSnapshot readNowPlaying() {
         HttpURLConnection c = null;
+        lastTryMs = System.currentTimeMillis();
         try {
-            c = (HttpURLConnection) URI.create(BASE + "/now-playing").toURL().openConnection();
+            // NO_PROXY: launchers may set a system proxy; loopback must never go through it.
+            c = (HttpURLConnection) URI.create(BASE + "/now-playing").toURL().openConnection(java.net.Proxy.NO_PROXY);
             c.setRequestMethod("GET");
-            c.setConnectTimeout(350);
-            c.setReadTimeout(700);
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(3000);
+            c.setUseCaches(false);
             c.setRequestProperty("Accept", "application/json");
-            if (c.getResponseCode() != 200) { lastStatus = "companion answered HTTP " + c.getResponseCode(); return TrackSnapshot.disconnected(); }
+            c.setRequestProperty("Connection", "close");
+            int code = c.getResponseCode();
+            if (code != 200) { fail("companion answered HTTP " + code, null); return TrackSnapshot.disconnected(); }
             try (var in = c.getInputStream()) {
                 String body = new String(in.readNBytes(256 * 1024), StandardCharsets.UTF_8);
-                TrackSnapshot t = GSON.fromJson(body, TrackSnapshot.class);
-                if (t == null) { lastStatus = "companion sent unreadable data"; return TrackSnapshot.disconnected(); }
-                lastStatus = t.hasTrack() ? "connected: " + t.sourceLabel().toLowerCase() : describe(t.reason);
-                if (t.artUrl != null && t.artUrl.startsWith("/")) t.artUrl = BASE + t.artUrl; // bridge-relative art
+                lastBody = body.length() > 200 ? body.substring(0, 200) + "..." : body;
+                TrackSnapshot t;
+                try { t = GSON.fromJson(body, TrackSnapshot.class); }
+                catch (RuntimeException je) { fail("companion sent unreadable data", je); return TrackSnapshot.disconnected(); }
+                if (t == null) { fail("companion sent an empty reply", null); return TrackSnapshot.disconnected(); }
+                okCount++; lastOkMs = System.currentTimeMillis(); lastError = "";
+                if (t.hasTrack()) { lastStatus = "connected: " + t.sourceLabel().toLowerCase() + (t.isPlaying() ? " (playing)" : " (paused)"); lastLogged = ""; }
+                else lastStatus = describe(t.reason);
+                // prefer the raw 32x32 cover (no ImageIO needed); fall back to the PNG
+                if (t.coverUrl != null && t.coverUrl.startsWith("/")) t.artUrl = BASE + t.coverUrl;
+                else if (t.artUrl != null && t.artUrl.startsWith("/")) t.artUrl = BASE + t.artUrl;
                 return t;
             }
         } catch (java.net.ConnectException e) {
-            lastStatus = "companion app not running (nothing on 127.0.0.1:38765)";
+            fail("companion app not running (nothing on 127.0.0.1:38765)", e);
+            return TrackSnapshot.disconnected();
+        } catch (java.net.SocketTimeoutException e) {
+            fail("companion too slow to answer (timeout)", e);
             return TrackSnapshot.disconnected();
         } catch (Exception | LinkageError e) {
-            lastStatus = "companion unreachable (" + e.getClass().getSimpleName() + ")";
+            fail("companion unreachable (" + e.getClass().getSimpleName() + ")", e);
             return TrackSnapshot.disconnected();
         } finally {
             if (c != null) c.disconnect();
@@ -73,7 +127,7 @@ public final class BridgeApi {
         CONTROLS.execute(() -> {
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) URI.create(BASE + "/control?action=" + action).toURL().openConnection();
+                c = (HttpURLConnection) URI.create(BASE + "/control?action=" + action).toURL().openConnection(java.net.Proxy.NO_PROXY);
                 c.setRequestMethod("GET");
                 c.setConnectTimeout(500);
                 c.setReadTimeout(1000);

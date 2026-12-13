@@ -60,6 +60,10 @@ public final class TuneFlowClient implements ClientModInitializer {
                     mc.execute(() -> mc.setScreen(new SettingsScreen()));
                     return 1;
                 })
+                .then(ClientCommandManager.literal("diag").executes(ctx -> {
+                    for (String line : com.tuneflow.client.net.BridgeApi.diagnostics()) ctx.getSource().sendFeedback(Text.literal("TuneFlow: " + line));
+                    return 1;
+                }))
                 .then(ClientCommandManager.literal("hud").executes(ctx -> {
                     TuneFlowSettings s = TuneFlowRuntime.settings;
                     s.hudMode = s.hudMode == TuneFlowSettings.HudMode.OFF ? TuneFlowSettings.HudMode.AUTO : TuneFlowSettings.HudMode.OFF;
@@ -111,6 +115,10 @@ public final class TuneFlowClient implements ClientModInitializer {
                     .then(ClientCommandManager.literal("logout").executes(ctx -> {
                         SpotifyService.logout();
                         ctx.getSource().sendFeedback(Text.literal("TuneFlow Spotify: logged out"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.literal("diag").executes(ctx -> {
+                        for (String line : com.tuneflow.client.net.BridgeApi.diagnostics()) ctx.getSource().sendFeedback(Text.literal("TuneFlow: " + line));
                         return 1;
                     }))
                     .then(ClientCommandManager.literal("status").executes(ctx -> {

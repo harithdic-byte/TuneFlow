@@ -15,6 +15,8 @@ public final class TrackSnapshot {
     public long durationMs;
     /** Optional (added in 0.2): http(s) URL of the cover image. Spotify/bridge can fill this later. */
     public String artUrl;
+    /** Bridge-relative raw 32x32 ARGB cover (4096 bytes); preferred because it needs no image decoder in the game JVM. */
+    public String coverUrl;
     /** Optional diagnostic from the Android companion when nothing can be read (e.g. notification_access_missing, no_media_session). */
     public String reason;
 
