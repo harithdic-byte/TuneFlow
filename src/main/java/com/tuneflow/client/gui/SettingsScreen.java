@@ -168,7 +168,7 @@ public final class SettingsScreen extends Screen {
         Ui.text(c, "TUNEFLOW", 12, 10, Argb.mulAlpha(0xFFFFFFFF, oe), true);
         c.fill(12, 21, 12 + Ui.textWidth("TUNEFLOW"), 22, Argb.mulAlpha(acc, oe));
         boolean on = TuneFlowRuntime.TRACK.get().connected;
-        String status = on ? "Phone connected" : "Waiting for phone";
+        String status = on ? "Music connected" : "Waiting for music source";
         int dot = on ? 0xFF71E6A1 : 0xFF7F8FA0;
         Ui.textRight(c, status, PW - 30, 10, Argb.mulAlpha(0xFFB8C6D3, oe), false);
         int sx = PW - 30 - Ui.textWidth(status) - 9;
@@ -395,7 +395,8 @@ public final class SettingsScreen extends Screen {
                 r.add(info("Visible", () -> "head/back/face: third person (F5); pet: always"));
             }
             case SPOTIFY -> {
-                r.add(toggle("Use Spotify", () -> s.spotifyEnabled, v -> s.spotifyEnabled = v));
+                r.add(info("Default source", () -> "Android companion (free accounts OK)"));
+                r.add(toggle("Spotify Web API (optional)", () -> s.spotifyEnabled, v -> s.spotifyEnabled = v));
                 r.add(info("Status", () -> SpotifyService.status().name().toLowerCase().replace('_', ' ')));
                 r.add(info("Message", () -> Ui.fit(SpotifyService.message().isEmpty() ? "-" : SpotifyService.message(), 175)));
                 r.add(info("Client ID", () -> s.spotifyClientId.isEmpty() ? "not set (/tuneflow spotify clientid <id>)" : s.spotifyClientId.substring(0, Math.min(6, s.spotifyClientId.length())) + "..."));
@@ -423,7 +424,7 @@ public final class SettingsScreen extends Screen {
                 r.add(button("Reset all settings", () -> { s.resetToDefaults(); rows = buildRows(tab); }));
             }
             case PLAYER -> {
-                r.add(info("Bridge", () -> TuneFlowRuntime.TRACK.get().connected ? "connected" : "not reachable"));
+                r.add(info("Companion", () -> Ui.fit(BridgeApi.status(), 175)));
                 r.add(info("Now playing", () -> {
                     TrackSnapshot x = TuneFlowRuntime.TRACK.get();
                     return x.hasTrack() ? Ui.fit(x.displayTitle() + " - " + x.displayArtist(), 150) : "-";

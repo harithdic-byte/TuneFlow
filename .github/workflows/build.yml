@@ -23,6 +23,22 @@ jobs:
         run: |
           chmod +x ./gradlew
           ./gradlew coreTests build -x test --no-daemon
+      - name: Set up Gradle for the Android companion
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build Android companion APK
+        continue-on-error: true
+        working-directory: android-companion
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          gradle --no-daemon assembleDebug
+      - name: Upload companion APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: TuneFlow-Companion-APK
+          path: android-companion/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
@@ -36,7 +52,10 @@ jobs:
         run: |
           JAR=$(ls build/libs/*.jar | grep -v -- '-sources' | grep -v -- '-dev' | head -n1)
           cp "$JAR" TuneFlow-1.21.11-Fabric.jar
+          ASSETS="TuneFlow-1.21.11-Fabric.jar"
+          APK=$(ls android-companion/app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n1 || true)
+          if [ -n "$APK" ]; then cp "$APK" TuneFlow-Companion.apk; ASSETS="$ASSETS TuneFlow-Companion.apk"; fi
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest TuneFlow-1.21.11-Fabric.jar --prerelease \
+          gh release create latest $ASSETS --prerelease \
             --title "TuneFlow latest build (${GITHUB_SHA::7})" \
             --notes "Automatic build of commit ${GITHUB_SHA}. Compiles against Minecraft 1.21.11 + Fabric API; not game-tested by the build."

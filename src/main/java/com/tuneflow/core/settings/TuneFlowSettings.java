@@ -13,7 +13,7 @@ import java.util.Properties;
  * configs keep working.
  */
 public final class TuneFlowSettings {
-    public static final int SCHEMA = 4;
+    public static final int SCHEMA = 5;
 
     public enum HudMode { OFF, AUTO, ALWAYS }
     public enum Anchor { TOP_LEFT, TOP_CENTER, TOP_RIGHT, MIDDLE_LEFT, MIDDLE_RIGHT, BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT }
@@ -93,7 +93,7 @@ public final class TuneFlowSettings {
     public boolean cosFirstPersonPet = true;
 
     // ---- Spotify (PKCE: only the public Client ID is stored, never a secret) ----
-    public boolean spotifyEnabled = true;
+    public boolean spotifyEnabled = false; // optional Web API source; the Android companion (MediaSession) is the default
     public String spotifyClientId = "";
 
     // ---- Colours ----
@@ -274,7 +274,7 @@ public final class TuneFlowSettings {
         cosTint = getb(p, "cosTint", false);
         cosColor = (int) parseColor(p.getProperty("cosColor"), 0xFFFFC857);
         cosFirstPersonPet = getb(p, "cosFirstPersonPet", true);
-        spotifyEnabled = getb(p, "spotifyEnabled", true);
+        spotifyEnabled = schema >= 5 && getb(p, "spotifyEnabled", false); // pre-0.5 configs: Web API off, companion is the source
         spotifyClientId = p.getProperty("spotifyClientId", "");
         accentMode = gete(p, "accentMode", AccentMode.ALBUM);
         accentPreset = geti(p, "accent", 0);
