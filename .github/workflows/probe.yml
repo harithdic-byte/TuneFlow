@@ -15,18 +15,12 @@ jobs:
       - name: Dump API signatures
         run: |
           set +e
-          echo "=== jars"
-          find ~/.gradle /home/runner/.gradle -name '*.jar' 2>/dev/null | grep -iE "fabric-rendering-v1|minecraft-(merged|client)|named|intermediary" | head -20
           FR=$(find ~/.gradle -name 'fabric-rendering-v1*.jar' | grep -v sources | head -1)
-          MC=$(find ~/.gradle -name 'minecraft-merged*named*.jar' -o -name 'minecraft-clientOnly*named*.jar' | grep -v sources | head -1)
-          echo "FR=$FR"; echo "MC=$MC"
-          echo "=== fabric rendering v1 classes"
-          unzip -l "$FR" | grep -E "client/rendering/v1/" | awk '{print $4}' | head -150
-          echo "=== javap events"
-          for c in $(unzip -l "$FR" | awk '{print $4}' | grep -E "rendering/v1/(world|level)/.*(Events|Context)\.class" | sed 's/\.class//'); do javap -public -cp "$FR:$MC" "${c//\//.}"; done
-          echo "=== minecraft classes"
-          for c in net.minecraft.client.render.RenderLayer net.minecraft.client.render.RenderLayers net.minecraft.client.render.VertexConsumer net.minecraft.client.render.command.OrderedRenderCommandQueue net.minecraft.client.render.command.RenderCommandQueue net.minecraft.client.util.math.MatrixStack net.minecraft.client.render.VertexConsumerProvider net.minecraft.client.render.state.WorldRenderState net.minecraft.client.render.state.CameraRenderState net.minecraft.client.render.WorldRenderer net.minecraft.client.render.Camera net.minecraft.client.render.RenderTickCounter; do echo "--- $c"; javap -public -cp "$MC" $c 2>&1 | head -80; done
-          echo "=== find Render* in command package"
-          unzip -l "$MC" | awk '{print $4}' | grep -E "client/render/(command|state)/" | head -80
-          echo "=== RenderLayer-like static factories"
-          javap -public -cp "$MC" net.minecraft.client.render.RenderLayer 2>&1 | grep -iE "debug|lightning|translucent|entityTranslucent|getText|beacon|solid|quads|filled" | head -40
+          MC=$(find ~/.gradle/caches/fabric-loom/minecraftMaven -name 'minecraft-merged-1.21.11-net.fabricmc.yarn*.jar' | grep -v sources | head -1)
+          echo "MC=$MC"
+          echo "=== render/command + render/state classes"
+          unzip -l "$MC" | awk '{print $4}' | grep -E "net/minecraft/client/render/(command|state)/[A-Za-z]+\.class" | head -150
+          echo "=== javap"
+          for c in net.minecraft.client.render.command.OrderedRenderCommandQueue net.minecraft.client.render.command.RenderCommandQueue net.minecraft.client.render.VertexConsumer net.minecraft.client.render.VertexConsumerProvider net.minecraft.client.util.math.MatrixStack net.minecraft.client.render.Camera net.minecraft.client.render.RenderTickCounter net.minecraft.client.render.RenderLayer net.minecraft.client.render.RenderLayers net.minecraft.client.render.state.WorldRenderState net.minecraft.client.render.state.CameraRenderState net.minecraft.client.render.OverlayTexture net.minecraft.client.render.LightmapTextureManager net.minecraft.client.model.ModelPart net.minecraft.client.model.ModelPartBuilder net.minecraft.client.model.ModelData net.minecraft.client.model.TexturedModelData net.minecraft.client.model.ModelPartData net.minecraft.client.model.Dilation net.minecraft.client.render.entity.model.EntityModel; do echo "--- $c"; javap -public -cp "$MC" $c 2>&1 | head -90; done
+          echo "=== custom geometry search"
+          for c in $(unzip -l "$MC" | awk '{print $4}' | grep -E "net/minecraft/client/render/command/.*\.class" | sed 's/\.class//'); do javap -public -cp "$MC" "${c//\//.}" | grep -iE "Custom|ModelPart|Geometry|Item\(|Text\(" ; done | head -40
