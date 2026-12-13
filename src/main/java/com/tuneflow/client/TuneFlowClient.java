@@ -39,6 +39,7 @@ public final class TuneFlowClient implements ClientModInitializer {
             TuneFlowRuntime.renderHud(context);
         });
         KillTracker.register();
+        com.tuneflow.client.render3d.World3D.register();
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openKey.wasPressed()) {

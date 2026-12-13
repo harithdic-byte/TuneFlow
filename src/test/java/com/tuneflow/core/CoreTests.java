@@ -27,6 +27,7 @@ public final class CoreTests {
     private static int passed, failed;
 
     public static void main(String[] args) throws Exception {
+        render3dTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
         hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets(); projector(); killFx(); cosmetics(); spotify();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
@@ -519,6 +520,98 @@ public final class CoreTests {
         var tk = com.tuneflow.core.spotify.SpotifyJson.parseToken("{\"access_token\":\"A\",\"expires_in\":3600}", 1000, "OLD");
         check("token parse keeps old refresh token when none is returned", tk != null && tk.access.equals("A") && tk.refresh.equals("OLD") && tk.expiresAtMs == 1000 + 3_600_000L - 30_000L);
         check("bad token body is null", com.tuneflow.core.spotify.SpotifyJson.parseToken("{}", 0, null) == null);
+    }
+
+    static void render3dTests() {
+        System.out.println("render3d");
+        // box winding agrees with its declared normals (counter-clockwise from outside)
+        final boolean[] windOk = { true }; final int[] cnt = { 0 };
+        com.tuneflow.core.render3d.Emitter eb = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+            cnt[0]++;
+            float ux = p[3] - p[0], uy = p[4] - p[1], uz = p[5] - p[2], vx = p[9] - p[0], vy = p[10] - p[1], vz = p[11] - p[2];
+            float cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+            if (cx * nx + cy * ny + cz * nz <= 0) windOk[0] = false;
+        });
+        eb.push().rotY(33).rotX(-20).translate(1, 2, 3).box(0, 0, 0, 1, 2, 3, 0xFFFFFFFF, false).pop();
+        check("box emits 6 quads, winding matches normals even when rotated", cnt[0] == 6 && windOk[0]);
+        com.tuneflow.core.render3d.Emitter ep = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> { });
+        float[] o = new float[3];
+        ep.push().translate(1, 2, 3).rotY(90).apply(0, 0, 1, o);
+        check("rotY(90) turns +Z towards +X, translate applied", Math.abs(o[0] - 2) < 1e-4 && Math.abs(o[1] - 2) < 1e-4 && Math.abs(o[2] - 3) < 1e-4);
+        boolean threw = false;
+        try { new com.tuneflow.core.render3d.Emitter((p, a, b, c, d, f) -> { }).pop(); } catch (IllegalStateException ex) { threw = true; }
+        check("unbalanced pop is caught", threw);
+        // every kill effect, over its whole life, with several seeds: finite, non-empty at the peak, balanced stack, bounded size
+        boolean fin = true, bal = true; int maxQ = 0; boolean allShow = true;
+        for (var fx : com.tuneflow.core.fx.KillEffect.values()) {
+            boolean shows = false;
+            for (int seed = 0; seed < 4; seed++) for (int step = 0; step <= 40; step++) {
+                final boolean[] f = { true };
+                com.tuneflow.core.render3d.Emitter e = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+                    for (float x : p) if (!Float.isFinite(x)) f[0] = false;
+                });
+                com.tuneflow.core.render3d.KillModels.build(e, fx, fx.seconds * step / 40.0, fx.defaultColor, 1.2f, seed, 1.8f, 30f);
+                fin &= f[0]; bal &= e.depth() == 0; maxQ = Math.max(maxQ, e.quads);
+                if (step > 4 && step < 30 && e.quads > 0) shows = true;
+            }
+            allShow &= shows;
+        }
+        check("kill effects: all coordinates finite", fin);
+        check("kill effects: transform stacks balanced", bal);
+        check("kill effects: every effect produces geometry mid-life", allShow);
+        check("kill effects: worst frame stays under 2500 quads (was " + maxQ + ")", maxQ < 2500);
+        // cosmetics
+        boolean cfin = true, cbal = true; int cmax = 0, cempty = 0;
+        for (var it : com.tuneflow.core.cosmetic.Cosmetics.all()) {
+            final boolean[] f = { true };
+            com.tuneflow.core.render3d.Emitter e = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+                for (float x : p) if (!Float.isFinite(x)) f[0] = false;
+            });
+            for (int k = 0; k < 6; k++) com.tuneflow.core.render3d.CosmeticModels.build(e, it, k % 2 == 1, 0xFF33AAFF, 1f, k * 0.37);
+            cfin &= f[0]; cbal &= e.depth() == 0; cmax = Math.max(cmax, e.quads / 6); if (e.quads == 0) cempty++;
+        }
+        check("cosmetics: all items build finite 3D geometry", cfin && cempty == 0 && com.tuneflow.core.cosmetic.Cosmetics.all().size() >= 22);
+        check("cosmetics: stacks balanced, largest item " + cmax + " quads < 1500", cbal && cmax < 1500);
+        // models really are 3D: the bounding box of every item has a non-trivial extent on all three axes
+        boolean deep = true;
+        for (var it : com.tuneflow.core.cosmetic.Cosmetics.all()) {
+            final float[] mn = { 1e9f, 1e9f, 1e9f }, mx = { -1e9f, -1e9f, -1e9f };
+            com.tuneflow.core.render3d.Emitter e = new com.tuneflow.core.render3d.Emitter((p, nx, ny, nz, c, g) -> {
+                for (int i = 0; i < 4; i++) for (int a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], p[i * 3 + a]); mx[a] = Math.max(mx[a], p[i * 3 + a]); }
+            });
+            com.tuneflow.core.render3d.CosmeticModels.build(e, it, false, 0, 1f, 0.5);
+            if (mx[2] - mn[2] < 0.02f || mx[0] - mn[0] < 0.02f || mx[1] - mn[1] < 0.02f) { deep = false; System.out.println("    flat: " + it.id); }
+        }
+        check("cosmetics: every model has real depth on all three axes", deep);
+        // kill effect follows its victim and is removed cleanly when the corpse is gone
+        var fm = new com.tuneflow.core.fx.FxManager();
+        var inst = fm.spawnFollowing(com.tuneflow.core.fx.KillEffect.FLAMES, 42, 0, 64, 0, 1.8f, 10.0, 1);
+        fm.follow(inst, true, 3, 64, 5, 10.5);
+        check("effect moves with the victim", inst.x == 3 && inst.z == 5 && inst.visibility(10.5) == 1f);
+        fm.follow(inst, true, 8, 65, 9, 11.0);
+        check("effect keeps following every frame", inst.x == 8 && inst.y == 65 && inst.z == 9);
+        fm.follow(inst, false, 0, 0, 0, 11.2);
+        check("when the corpse disappears the last position is kept", inst.x == 8 && inst.z == 9 && inst.lostAt == 11.2);
+        check("effect fades out after the corpse is gone", inst.visibility(11.2 + 0.1) < 1f && inst.visibility(11.2 + 0.1) > 0f);
+        fm.prune(11.2 + 0.1, 1f);
+        check("still present while fading", fm.list().size() == 1);
+        fm.prune(11.2 + 0.5, 1f);
+        check("removed completely after the fade (nothing left floating)", fm.list().isEmpty());
+        var fixed = fm.spawn(com.tuneflow.core.fx.KillEffect.VOID, 1, 2, 3, 1.8f, 20.0, 2);
+        fm.follow(fixed, false, 0, 0, 0, 21.0);
+        check("fixed-point effects (previews) ignore tracking", fixed.lostAt < 0 && fixed.x == 1);
+        fm.prune(20.0 + com.tuneflow.core.fx.KillEffect.VOID.seconds + 0.1, 1f);
+        check("effect also ends when its own time is up", fm.list().isEmpty());
+        // software raster smoke
+        com.tuneflow.core.render3d.SoftRaster sr = new com.tuneflow.core.render3d.SoftRaster();
+        com.tuneflow.core.render3d.Emitter er = new com.tuneflow.core.render3d.Emitter(sr);
+        com.tuneflow.core.render3d.CosmeticRig.emitMannequin(er);
+        final int[] px = { 0 };
+        sr.render((x0, y, x1, c) -> px[0] += x1 - x0, 30f, 10f, 60f, 100, 100, 1f, 0, 0, 200, 200);
+        check("soft raster draws the rotated mannequin inside the clip box", px[0] > 500);
+        final int[] px2 = { 0 };
+        sr.render((x0, y, x1, c) -> px2[0] += x1 - x0, 30f, 10f, 60f, 100, 100, 1f, 0, 0, 10, 10);
+        check("soft raster honours the clip box", px2[0] < px[0] / 4);
     }
 
     static boolean tryFrames(PerfGovernor g) { g.frame(0f); g.frame(-1f); g.frame(5f); return Float.isFinite(g.fps()); }

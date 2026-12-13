@@ -65,7 +65,7 @@ public final class KillTracker {
             }
             if (dead) {
                 it.remove();
-                try { out.onKill(t.x, t.y, t.z, t.h, t.player); } catch (RuntimeException ignored) { }
+                try { out.onKill(en.getKey(), t.x, t.y, t.z, t.h, t.player); } catch (RuntimeException ignored) { }
             }
         }
     }

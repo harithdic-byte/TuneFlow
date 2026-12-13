@@ -30,33 +30,52 @@ public final class WorldFx implements KillListener {
     public FxManager manager() { return fx; }
 
     /** Keeps the effect clock running even while a screen is open (so scheduled previews fire on time). */
-    public void tickClock(double nowSec) { this.now = nowSec; }
+    public void tickClock(double nowSec) { /* own wall clock is used, see clock() */ }
+
+    private static final long T0 = System.nanoTime();
+    /** Seconds since start; independent of the HUD, so effects keep running when the HUD is hidden (F1). */
+    public double clock() { return (System.nanoTime() - T0) / 1e9; }
+
+    // ------------------------------------------------------------------ 3D support (used by render3d.World3D)
 
     // ------------------------------------------------------------------ kills
 
     @Override
-    public void onKill(double x, double y, double z, float height, boolean player) {
+    public void onKill(int entityId, double x, double y, double z, float height, boolean player) {
         TuneFlowSettings s = com.tuneflow.client.TuneFlowRuntime.settings;
         if (!s.killFx) return;
         if (s.killFxTargets == TuneFlowSettings.KillTargets.PLAYERS && !player) return;
-        spawn(pick(s), x, y, z, height);
+        KillEffect e = pick(s);
+        fx.spawnFollowing(e, entityId, x, y, z, height, clock(), counter * 977 + e.ordinal() * 131 + (int) (clock() * 100));
     }
 
     private KillEffect pick(TuneFlowSettings s) {
-        if (KillEffect.isRandom(s.killFxId)) return KillEffect.values()[Math.floorMod(++counter * 7 + (int) (now * 13), KillEffect.values().length)];
+        if (KillEffect.isRandom(s.killFxId)) return KillEffect.values()[Math.floorMod(++counter * 7 + (int) (clock() * 13), KillEffect.values().length)];
         return KillEffect.byId(s.killFxId);
     }
 
     public void spawn(KillEffect e, double x, double y, double z, float height) {
-        fx.spawn(e, x, y, z, height, now, counter * 977 + e.ordinal() * 131 + (int) (now * 100));
+        fx.spawn(e, x, y, z, height, clock(), counter * 977 + e.ordinal() * 131 + (int) (clock() * 100));
     }
 
     /** Called from the menu: plays the chosen effect in the world, in front of the player, after the menu closed. */
-    public void schedulePreview(double delaySec) { pendingAt = now + delaySec; }
+    public void schedulePreview(double delaySec) { pendingAt = clock() + delaySec; }
 
     // ------------------------------------------------------------------ frame
 
     public void render(DrawContext c, int sw, int sh, double nowSec, float dt, TuneFlowSettings s, PerfGovernor.Level perf) {
+        if (com.tuneflow.client.render3d.World3D.active()) {
+            // 3D path draws everything; here we only run the preview scheduler and pruning.
+            double t = clock();
+            if (pendingAt > 0 && t >= pendingAt) {
+                pendingAt = -1;
+                double[] pt = new double[3];
+                if (WorldBridge.previewPoint(pt)) spawn(pick(s), pt[0], pt[1] - 0.9, pt[2], 1.8f);
+            }
+            fx.prune(t, s.killFxSpeed);
+            return;
+        }
+        nowSec = clock();
         this.now = nowSec;
         float speed = s.killFxSpeed;
         fx.prune(nowSec, speed);

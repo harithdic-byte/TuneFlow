@@ -260,6 +260,7 @@ public final class SettingsScreen extends Screen {
         if (dragging != null) {
             final int vx = SIDE + 8, vw = PW - SIDE - 16;
             dragging.drag(toLocalX(click.x()), vx, vw);
+            dragging.dragBy(offsetX, offsetY);
             changed();
             return true;
         }
@@ -473,38 +474,30 @@ public final class SettingsScreen extends Screen {
 
     /** Loops the selected effect on a mannequin so colour / strength / speed changes are visible at once. */
     private final class KillPreviewRow extends Row {
-        private final KillFxScene fx = new KillFxScene();
-        KillPreviewRow() { h = 112; }
+        private final Preview3D view = new Preview3D();
+        KillPreviewRow() { h = 130; }
+        @Override boolean draggable() { return true; }
+        @Override boolean click(double lx, double ly, int x, int y, int w) { view.dragging = true; return true; }
+        @Override void dragBy(double dx, double dy) { view.dragBy(dx, dy); }
         @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            if (dragging != this) view.dragging = false;
+            view.tick(dt);
             fxClock += dt;
             KillEffect e;
-            double cycle;
+            double age;
             if (KillEffect.isRandom(s.killFxId)) {
                 double per = 3.0;
                 int idx = (int) (fxClock / per);
                 e = KillEffect.values()[Math.floorMod(idx, KillEffect.values().length)];
-                cycle = fxClock % per;
-                float p = (float) Math.min(1.0, (cycle * s.killFxSpeed) / e.seconds);
-                paint(c, x, y, w, e, p, a);
+                age = (fxClock % per) * s.killFxSpeed;
             } else {
                 e = KillEffect.byId(s.killFxId);
                 double dur = e.seconds / s.killFxSpeed;
-                double t = fxClock % (dur + 0.9);
-                paint(c, x, y, w, e, (float) Math.min(1.0, t / dur), a);
+                age = Math.min(e.seconds, (fxClock % (dur + 0.9)) * s.killFxSpeed);
             }
-        }
-        private void paint(DrawContext c, int x, int y, int w, KillEffect e, float p, float a) {
             c.fill(x, y, x + w, y + h, Argb.of(Math.round(90 * a), 6, 9, 14));
-            float u = 34f, cx = x + w / 2f, cy = y + h / 2f;
-            c.fill(x, Math.round(cy + u * 0.9f), x + w, y + h, Argb.of(Math.round(70 * a), 40, 50, 60));
-            boolean gone = p > 0.3f && (e == KillEffect.SHATTER || e == KillEffect.VOID || e == KillEffect.SHADOWS);
-            if (!gone) { // mannequin
-                c.fill(Math.round(cx - 6), Math.round(cy - u * 0.9f), Math.round(cx + 6), Math.round(cy - u * 0.9f + 12), Argb.mulAlpha(0xFFC8A07A, a));
-                c.fill(Math.round(cx - 7), Math.round(cy - u * 0.9f + 12), Math.round(cx + 7), Math.round(cy + 2), Argb.mulAlpha(0xFF3C7DC8, a));
-                c.fill(Math.round(cx - 7), Math.round(cy + 2), Math.round(cx + 7), Math.round(cy + u * 0.9f), Argb.mulAlpha(0xFF2B3A5A, a));
-            }
-            int color = s.killFxCustomColor ? s.killFxColor : e.defaultColor;
-            fx.draw(c, e, w, h, cx, cy, u, p, color, s.killFxStrength, 1234 + e.ordinal(), 1f);
+            view.drawKill(c, x, y, w, h, e, age, s, a);
+            Ui.text(c, "3D  -  drag to rotate", x + 6, y + h - 12, Argb.mulAlpha(0xFF8FA0B0, a), false);
         }
     }
 
@@ -527,38 +520,20 @@ public final class SettingsScreen extends Screen {
         }
     }
 
-    /** Animated mannequin wearing everything equipped right now (same art and placement maths as in the world). */
+    /** Real 3D models of everything equipped, on a mannequin; drag to rotate. */
     private final class CosPreviewRow extends Row {
-        CosPreviewRow() { h = 124; }
+        private final Preview3D view = new Preview3D();
+        CosPreviewRow() { h = 150; }
+        @Override boolean draggable() { return true; }
+        @Override boolean click(double lx, double ly, int x, int y, int w) { view.dragging = true; return true; }
+        @Override void dragBy(double dx, double dy) { view.dragBy(dx, dy); }
         @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
-            double t = time;
+            if (dragging != this) view.dragging = false;
+            view.tick(dt);
             c.fill(x, y, x + w, y + h, Argb.of(Math.round(90 * a), 6, 9, 14));
-            float u = 52f, cx = x + w / 2f - 20, ground = y + h - 8;
-            c.fill(x, Math.round(ground), x + w, y + h, Argb.of(Math.round(70 * a), 40, 50, 60));
-            drawEquipped(c, Cosmetics.byId(s.cosBack), cx, ground, u, t, a);
-            // mannequin (front view): head, torso, legs
-            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 1.8f * u), Math.round(cx + 0.25f * u), Math.round(ground - 1.3f * u), Argb.mulAlpha(0xFFC8A07A, a));
-            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 1.3f * u), Math.round(cx + 0.25f * u), Math.round(ground - 0.65f * u), Argb.mulAlpha(0xFF3C7DC8, a));
-            c.fill(Math.round(cx - 0.25f * u), Math.round(ground - 0.65f * u), Math.round(cx + 0.25f * u), Math.round(ground), Argb.mulAlpha(0xFF2B3A5A, a));
-            c.fill(Math.round(cx - 0.12f * u), Math.round(ground - 1.62f * u), Math.round(cx - 0.06f * u), Math.round(ground - 1.54f * u), Argb.mulAlpha(0xFF111111, a));
-            c.fill(Math.round(cx + 0.06f * u), Math.round(ground - 1.62f * u), Math.round(cx + 0.12f * u), Math.round(ground - 1.54f * u), Argb.mulAlpha(0xFF111111, a));
-            if (!s.cosmetics) { Ui.textCentered(c, "cosmetics are off", Math.round(cx), Math.round(y + 6), Argb.mulAlpha(0xFF8FA0B0, a), false); return; }
-            drawEquipped(c, Cosmetics.byId(s.cosHead), cx, ground, u, t, a);
-            drawEquipped(c, Cosmetics.byId(s.cosFace), cx, ground, u, t, a);
-            drawEquipped(c, Cosmetics.byId(s.cosShoulder), cx, ground, u, t, a);
-            Cosmetics.Item pet = Cosmetics.byId(s.cosPet);
-            if (pet != null) {
-                float px = cx + 1.5f * u, py = ground - 0.6f * u + (float) Math.sin(t * 2.0) * 3f;
-                c.fill(Math.round(px - 10), Math.round(ground - 1), Math.round(px + 10), Math.round(ground + 1), Argb.of(Math.round(60 * a), 0, 0, 0));
-                CosmeticArt.draw(c, pet, s, px, py, pet.width * s.cosSize * u / pet.cols, 1f, a);
-            }
-        }
-        private void drawEquipped(DrawContext c, Cosmetics.Item it, float cx, float ground, float u, double t, float a) {
-            if (it == null || !s.cosmetics) return;
-            double bob = it.anim == Cosmetics.Anim.BOB ? Math.sin(t * 2.4) * 0.04 : 0;
-            float xs = it.anim == Cosmetics.Anim.FLAP ? 0.55f + 0.45f * (float) Math.abs(Math.cos(t * 2.2)) : 1f;
-            float al = it.anim == Cosmetics.Anim.FLICKER ? 0.75f + 0.25f * (float) Math.sin(t * 17) : 1f;
-            CosmeticArt.draw(c, it, s, cx + it.right * u, ground - (float) (it.up + bob) * u, it.width * s.cosSize * u / it.cols, xs, al * a);
+            if (!s.cosmetics) { Ui.textCentered(c, "cosmetics are off", x + w / 2, y + 6, Argb.mulAlpha(0xFF8FA0B0, a), false); return; }
+            view.drawCosmetics(c, x, y, w, h, s, time, a);
+            Ui.text(c, "3D  -  drag to rotate", x + 6, y + h - 12, Argb.mulAlpha(0xFF8FA0B0, a), false);
         }
     }
 
@@ -620,6 +595,7 @@ public final class SettingsScreen extends Screen {
         abstract void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc);
         boolean click(double lx, double ly, int x, int y, int w) { return false; }
         void drag(double lx, int x, int w) { }
+        void dragBy(double dx, double dy) { }
         boolean draggable() { return false; }
         void label(DrawContext c, String text, int x, int y, float a) {
             Ui.text(c, text, x + 8, y + 6, Argb.mulAlpha(0xFFE4EDF4, a), false);
