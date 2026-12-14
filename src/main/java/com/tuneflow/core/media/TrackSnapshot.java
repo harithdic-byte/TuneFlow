@@ -22,6 +22,8 @@ public final class TrackSnapshot {
     /** Companion-reported separate stages (null = old companion). */
     public Boolean notificationAccess;
     public int sessions;
+    /** Change counter of the companion (protocol 2). 0 = old companion without push support. */
+    public long seq;
 
     public String displayTitle() {
         return title == null || title.isBlank() ? "No track playing" : title;

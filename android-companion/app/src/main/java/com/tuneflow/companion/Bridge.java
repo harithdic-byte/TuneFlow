@@ -10,6 +10,8 @@ import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 
 import java.io.BufferedReader;
@@ -76,12 +78,13 @@ final class Bridge {
     static synchronized void start(Context ctx) {
         app = ctx.getApplicationContext();
         if (startedMs == 0) startedMs = System.currentTimeMillis();
+        startWatcher();
         bind(V4, new byte[] { 127, 0, 0, 1 });
         bind(V6, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 });
         if (!V4.listening()) {
             // port busy or bind refused: retry shortly instead of giving up for good
             POOL.execute(() -> {
-                try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
+                try { Thread.sleep(500); } catch (InterruptedException ignored) { }
                 if (app != null) start(app);
             });
         }
@@ -99,7 +102,7 @@ final class Bridge {
                 while (!ss.isClosed()) {
                     try {
                         final Socket s = ss.accept();
-                        POOL.execute(() -> handle(s));
+                        POOL.execute(() -> BridgeHttp.serve(s, BACKEND, HUB));
                     } catch (Exception e) {
                         if (ss.isClosed()) break;
                     }
@@ -176,71 +179,22 @@ final class Bridge {
         } catch (Exception e) { return false; }
     }
 
-    // ------------------------------------------------------------------ http
+    // ------------------------------------------------------------------ http (BridgeHttp does the protocol)
 
-    private static void handle(Socket s) {
-        try (Socket sock = s) {
-            sock.setSoTimeout(3000);
-            BufferedReader r = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.US_ASCII));
-            String line = r.readLine();
-            if (line == null) return;
-            // Read the remaining request headers. Closing a socket with unread data makes Android/Linux send a TCP RST,
-            // which made some HTTP clients (Java's HttpURLConnection in Minecraft) fail even though the answer was sent.
-            boolean self = false;
-            for (String h = r.readLine(); h != null && !h.isEmpty(); h = r.readLine()) { if (h.startsWith("X-TuneFlow-Self")) self = true; }
-            if (!self) { lastGameRequestMs = System.currentTimeMillis(); gameRequests++; lastGameRemote = String.valueOf(sock.getRemoteSocketAddress()); }
-            String[] parts = line.split(" ");
-            String target = parts.length > 1 ? parts[1] : "/";
-            String path = target, query = "";
-            int q = target.indexOf('?');
-            if (q >= 0) { path = target.substring(0, q); query = target.substring(q + 1); }
-            OutputStream out = sock.getOutputStream();
-            switch (path) {
-                case "/now-playing" -> send(out, 200, "application/json", snapshotJson().getBytes(StandardCharsets.UTF_8));
-                case "/art" -> {
-                    byte[] png = artFor(param(query, "k"));
-                    if (png.length == 0) send(out, 404, "text/plain", "no art".getBytes(StandardCharsets.UTF_8));
-                    else send(out, 200, "image/png", png);
-                }
-                case "/control" -> {
-                    boolean ok = control(param(query, "action"));
-                    send(out, ok ? 200 : 409, "application/json", ("{\"ok\":" + ok + "}").getBytes(StandardCharsets.UTF_8));
-                }
-                case "/cover" -> {
-                    byte[] raw = coverFor(param(query, "k"));
-                    if (raw.length == 0) send(out, 404, "text/plain", "no cover".getBytes(StandardCharsets.UTF_8));
-                    else send(out, 200, "application/octet-stream", raw);
-                }
-                case "/", "/ping" -> send(out, 200, "application/json",
-                    ("{\"ok\":true,\"app\":\"TuneFlow Companion\",\"port\":" + PORT + "}").getBytes(StandardCharsets.UTF_8));
-                default -> send(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
-            }
-            try { sock.shutdownOutput(); } catch (Exception ignored) { }
-            try { while (sock.getInputStream().read() >= 0) { /* drain until the client closes */ } } catch (Exception ignored) { }
-        } catch (Exception ignored) { }
-    }
-
-    private static void send(OutputStream out, int code, String type, byte[] body) throws Exception {
-        String head = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type
-            + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
-        out.write(head.getBytes(StandardCharsets.US_ASCII));
-        out.write(body);
-        out.flush();
-    }
-
-    private static String param(String query, String key) {
-        for (String kv : query.split("&")) {
-            int e = kv.indexOf('=');
-            if (e > 0 && kv.substring(0, e).equals(key)) {
-                try { return URLDecoder.decode(kv.substring(e + 1), "UTF-8"); } catch (Exception ex) { return ""; }
-            }
+    private static final BridgeHttp.Backend BACKEND = new BridgeHttp.Backend() {
+        @Override public String nowPlayingJson(long seq) { return live.json(seq); }
+        @Override public byte[] art(String key) { return artFor(key); }
+        @Override public byte[] cover(String key) { return coverFor(key); }
+        @Override public boolean control(String action) { return Bridge.control(action); }
+        @Override public String pingJson() { return "{\"ok\":true,\"app\":\"TuneFlow Companion\",\"port\":" + PORT + ",\"proto\":2,\"seq\":" + HUB.seq() + "}"; }
+        @Override public void onRequest(String remote, boolean self) {
+            if (!self) { lastGameRequestMs = System.currentTimeMillis(); gameRequests++; lastGameRemote = remote; }
         }
-        return "";
-    }
+    };
 
     // ------------------------------------------------------------------ media session
 
-    /** Result of looking at the active sessions. */
+    /** Result of looking at the active sessions (used by diagnostics only; the hot path reads {@link #live}). */
     static final class Pick {
         MediaController controller;
         String reason = "";
@@ -253,17 +207,8 @@ final class Bridge {
             MediaSessionManager msm = (MediaSessionManager) app.getSystemService(Context.MEDIA_SESSION_SERVICE);
             List<MediaController> list = msm.getActiveSessions(new ComponentName(app, MediaListenerService.class));
             p.sessions = list == null ? 0 : list.size();
-            if (list == null || list.isEmpty()) { p.reason = "no_media_session"; return p; }
-            MediaController best = null;
-            int bestScore = -1;
-            for (MediaController c : list) {
-                if (c.getMetadata() == null) continue;
-                PlaybackState st = c.getPlaybackState();
-                boolean playing = st != null && (st.getState() == PlaybackState.STATE_PLAYING || st.getState() == PlaybackState.STATE_BUFFERING);
-                int score = (playing ? 2 : 0) + (SPOTIFY.equals(c.getPackageName()) ? 1 : 0);
-                if (score > bestScore) { best = c; bestScore = score; }
-            }
-            if (best == null) p.reason = "no_media_session"; else p.controller = best;
+            p.controller = best(list);
+            if (p.controller == null) p.reason = "no_media_session";
         } catch (SecurityException e) {
             p.reason = "notification_access_missing";
         } catch (Exception e) {
@@ -272,41 +217,150 @@ final class Bridge {
         return p;
     }
 
-    static String snapshotJson() {
-        Pick p = pick();
-        if (p.controller == null) {
-            return "{\"connected\":false,\"reason\":" + q(p.reason) + ",\"notificationAccess\":" + notificationAccess() + ",\"sessions\":" + p.sessions + "}";
+    private static MediaController best(List<MediaController> list) {
+        if (list == null) return null;
+        MediaController best = null;
+        int bestScore = -1;
+        for (MediaController c : list) {
+            if (c.getMetadata() == null) continue;
+            PlaybackState st = c.getPlaybackState();
+            boolean playing = st != null && (st.getState() == PlaybackState.STATE_PLAYING || st.getState() == PlaybackState.STATE_BUFFERING);
+            int score = (playing ? 2 : 0) + (SPOTIFY.equals(c.getPackageName()) ? 1 : 0);
+            if (score > bestScore) { best = c; bestScore = score; }
         }
-        MediaController c = p.controller;
-        MediaMetadata md = c.getMetadata();
-        if (md == null) return "{\"connected\":false,\"reason\":\"session_without_metadata\",\"notificationAccess\":true,\"sessions\":" + p.sessions + "}";
-        PlaybackState ps = c.getPlaybackState();
-        String title = first(md.getString(MediaMetadata.METADATA_KEY_TITLE), md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
-        String artist = first(md.getString(MediaMetadata.METADATA_KEY_ARTIST), md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
-            md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
-        String album = md.getString(MediaMetadata.METADATA_KEY_ALBUM);
-        long dur = Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION));
-        long pos = 0;
-        String state = "paused";
-        if (ps != null) {
-            pos = Math.max(0, ps.getPosition());
-            int st = ps.getState();
-            boolean playing = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING || st == PlaybackState.STATE_CONNECTING;
-            state = playing ? "playing" : "paused";
-            if (st == PlaybackState.STATE_PLAYING && ps.getLastPositionUpdateTime() > 0) {
-                pos += (long) ((SystemClock.elapsedRealtime() - ps.getLastPositionUpdateTime()) * ps.getPlaybackSpeed());
-            }
-        }
-        if (dur > 0 && pos > dur) pos = dur;
-        String key = Integer.toHexString((title + "|" + artist + "|" + album).hashCode());
-        boolean hasArt = loadArt(key, md);
-        StringBuilder sb = new StringBuilder(256);
-        sb.append("{\"connected\":true,\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
-            .append(",\"album\":").append(q(album)).append(",\"packageName\":").append(q(c.getPackageName()))
-            .append(",\"sessions\":").append(p.sessions).append(",\"state\":").append(q(state)).append(",\"positionMs\":").append(pos).append(",\"durationMs\":").append(dur);
-        if (hasArt) sb.append(",\"artUrl\":").append(q("/art?k=" + key)).append(",\"coverUrl\":").append(q("/cover?k=" + key));
-        return sb.append('}').toString();
+        return best;
     }
+
+    // ---- event-driven state: MediaController callbacks update `live` and bump HUB, so requests never touch binder.
+
+    /** Immutable snapshot of what is playing. Position is stored as an anchor and extrapolated when the JSON is built. */
+    static final class Live {
+        MediaController controller;        // for control() without another binder lookup
+        String title, artist, album, pkg, key = "", reason = "starting";
+        boolean connected, playing, ticking, notif;
+        long durMs, posBase, posAtElapsed;
+        float speed = 1f;
+        int sessions;
+
+        long position() {
+            long pos = posBase;
+            if (ticking) pos += (long) ((SystemClock.elapsedRealtime() - posAtElapsed) * speed);
+            if (durMs > 0 && pos > durMs) pos = durMs;
+            return Math.max(0, pos);
+        }
+
+        String json(long seq) {
+            if (!connected) {
+                return "{\"connected\":false,\"seq\":" + seq + ",\"reason\":" + q(reason) + ",\"notificationAccess\":" + notif + ",\"sessions\":" + sessions + "}";
+            }
+            boolean hasArt = key.equals(lastArtKey) && lastArt.length > 0;
+            StringBuilder sb = new StringBuilder(256);
+            sb.append("{\"connected\":true,\"seq\":").append(seq).append(",\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
+                .append(",\"album\":").append(q(album)).append(",\"packageName\":").append(q(pkg))
+                .append(",\"sessions\":").append(sessions).append(",\"state\":").append(q(playing ? "playing" : "paused"))
+                .append(",\"positionMs\":").append(position()).append(",\"durationMs\":").append(durMs);
+            if (hasArt) sb.append(",\"artUrl\":").append(q("/art?k=" + key)).append(",\"coverUrl\":").append(q("/cover?k=" + key));
+            return sb.append('}').toString();
+        }
+    }
+
+    static volatile Live live = new Live();
+    static final StateHub HUB = new StateHub();
+    private static HandlerThread mediaThread;
+    private static Handler mh;
+    private static boolean watching;
+    private static final List<MediaController> watched = new ArrayList<>();
+
+    private static final MediaController.Callback CB = new MediaController.Callback() {
+        @Override public void onMetadataChanged(MediaMetadata m) { refresh(); }
+        @Override public void onPlaybackStateChanged(PlaybackState st) { refresh(); }
+        @Override public void onSessionDestroyed() { mh.post(Bridge::attach); }
+    };
+    private static final MediaSessionManager.OnActiveSessionsChangedListener SESSIONS = list -> attach();
+
+    /** Starts the media watcher once (safe to call repeatedly). */
+    private static synchronized void startWatcher() {
+        if (mediaThread == null) {
+            mediaThread = new HandlerThread("TuneFlow-Media");
+            mediaThread.start();
+            mh = new Handler(mediaThread.getLooper());
+        }
+        mh.post(Bridge::attach);
+    }
+
+    /** Called when the notification listener (re)connects, so we attach at once instead of waiting for the retry timer. */
+    static void onListenerConnected() { if (mh != null) mh.post(Bridge::attach); }
+
+    /** Runs on the media thread. Registers callbacks on every active session and recomputes the state. */
+    private static void attach() {
+        try {
+            MediaSessionManager msm = (MediaSessionManager) app.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            ComponentName cn = new ComponentName(app, MediaListenerService.class);
+            if (!watching) { msm.addOnActiveSessionsChangedListener(SESSIONS, cn, mh); watching = true; }
+            List<MediaController> list = msm.getActiveSessions(cn);
+            for (MediaController old : watched) { try { old.unregisterCallback(CB); } catch (Exception ignored) { } }
+            watched.clear();
+            if (list != null) for (MediaController c : list) { try { c.registerCallback(CB, mh); watched.add(c); } catch (Exception ignored) { } }
+            refresh();
+        } catch (SecurityException e) {
+            watching = false;
+            publish(noSession("notification_access_missing", 0));
+            mh.postDelayed(Bridge::attach, 3000);   // permission is granted later by the user: retry cheaply (no media polling)
+        } catch (Exception e) {
+            publish(noSession("error_" + e.getClass().getSimpleName(), 0));
+            mh.postDelayed(Bridge::attach, 3000);
+        }
+    }
+
+    private static Live noSession(String reason, int sessions) {
+        Live l = new Live();
+        l.reason = reason; l.sessions = sessions; l.notif = !reason.equals("notification_access_missing");
+        return l;
+    }
+
+    /** Recomputes `live` from the watched controllers (media thread, after a callback) and wakes waiting game requests if it changed. */
+    private static void refresh() {
+        MediaController c = best(watched);
+        Live n;
+        if (c == null) {
+            n = noSession(watched.isEmpty() ? "no_media_session" : "session_without_metadata", watched.size());
+        } else {
+            MediaMetadata md = c.getMetadata();
+            PlaybackState ps = c.getPlaybackState();
+            n = new Live();
+            n.controller = c; n.connected = true; n.notif = true; n.reason = ""; n.sessions = watched.size();
+            n.title = first(md.getString(MediaMetadata.METADATA_KEY_TITLE), md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
+            n.artist = first(md.getString(MediaMetadata.METADATA_KEY_ARTIST), md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
+                md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE));
+            n.album = md.getString(MediaMetadata.METADATA_KEY_ALBUM);
+            n.pkg = c.getPackageName();
+            n.durMs = Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION));
+            if (ps != null) {
+                int st = ps.getState();
+                n.playing = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING || st == PlaybackState.STATE_CONNECTING;
+                n.ticking = st == PlaybackState.STATE_PLAYING;
+                n.posBase = Math.max(0, ps.getPosition());
+                n.speed = ps.getPlaybackSpeed() == 0 ? 1f : ps.getPlaybackSpeed();
+                long upd = ps.getLastPositionUpdateTime();
+                n.posAtElapsed = n.ticking && upd > 0 ? upd : SystemClock.elapsedRealtime();
+            }
+            n.key = Integer.toHexString(((n.title == null ? "" : n.title) + "|" + (n.artist == null ? "" : n.artist) + "|" + (n.album == null ? "" : n.album)).hashCode());
+            loadArt(n.key, md);
+        }
+        publish(n);
+    }
+
+    private static void publish(Live n) {
+        Live o = live;
+        boolean changed = o.connected != n.connected || o.playing != n.playing || o.durMs != n.durMs || o.sessions != n.sessions
+            || !n.key.equals(o.key) || !n.reason.equals(o.reason) || o.notif != n.notif
+            || (n.connected && o.connected && Math.abs(n.position() - o.position()) > 1200)   // a seek
+            || (n.connected && !java.util.Objects.equals(n.title, o.title));
+        live = n;
+        if (changed) HUB.bump();
+    }
+
+    static String snapshotJson() { return live.json(HUB.seq()); }
 
     /** Art is decoded in the background (a remote cover may take seconds) so /now-playing always answers instantly. */
     private static boolean loadArt(final String key, final MediaMetadata md) {
@@ -327,7 +381,7 @@ final class Bridge {
                 }
                 if (bmp != null) { png = toPng(bmp); cover = toCover(bmp); }
             } catch (Exception ignored) { }
-            if (key.equals(lastArtKey)) { lastCover = cover; lastArt = png; }
+            if (key.equals(lastArtKey)) { lastCover = cover; lastArt = png; if (png.length > 0) HUB.bump(); }
         });
         return false;
     }
@@ -383,22 +437,19 @@ final class Bridge {
     }
 
     static boolean control(String action) {
-        Pick p = pick();
-        if (p.controller == null) return false;
-        MediaController.TransportControls t = p.controller.getTransportControls();
-        PlaybackState ps = p.controller.getPlaybackState();
-        switch (action) {
+        MediaController c = live.controller;
+        if (c == null) c = pick().controller;      // cold start only
+        if (c == null) return false;
+        MediaController.TransportControls t = c.getTransportControls();
+        switch (action == null ? "" : action) {
             case "play" -> t.play();
             case "pause" -> t.pause();
             case "next" -> t.skipToNext();
             case "previous" -> t.skipToPrevious();
-            case "play_pause" -> {
-                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
-                if (playing) t.pause(); else t.play();
-            }
+            case "play_pause" -> { if (live.playing) t.pause(); else t.play(); }
             default -> { return false; }
         }
-        return true;
+        return true;   // the session's callback then pushes the new state to the game within milliseconds
     }
 
     // ------------------------------------------------------------------ helpers

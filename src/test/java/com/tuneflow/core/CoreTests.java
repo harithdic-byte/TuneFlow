@@ -62,6 +62,16 @@ public final class CoreTests {
 
     static void lyricsPipelineTests() {
         System.out.println("lyrics pipeline");
+        {
+            com.tuneflow.core.media.PollPlanner pp = new com.tuneflow.core.media.PollPlanner();
+            check("planner: push companion -> long-poll wait", pp.waitMs(true, false) == com.tuneflow.core.media.PollPlanner.WAIT_MS);
+            check("planner: old companion / web fallback -> no wait", pp.waitMs(false, false) == 0 && pp.waitMs(true, true) == 0);
+            long d1 = pp.delayAfter(false, false, 1000), d2 = pp.delayAfter(false, false, 1000), d3 = pp.delayAfter(false, false, 1000), d9 = 0;
+            for (int i = 0; i < 6; i++) d9 = pp.delayAfter(false, false, 1000);
+            check("planner: reconnect backoff 250,500,600.. capped", d1 == 250 && d2 == 500 && d3 == 600 && d9 == 600);
+            check("planner: success resets backoff, push never spins", pp.delayAfter(true, true, 1000) >= 25 && pp.failures() == 0);
+            check("planner: polling uses the interval", pp.delayAfter(true, false, 1000) == 1000);
+        }
         var R = com.tuneflow.core.lyrics.LyricsResolver.class;
         String lrc = "[00:01.00]Hello there\n[00:05.50]Second line\n[00:09.00]Third";
         try {

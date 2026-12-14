@@ -69,23 +69,28 @@ public final class TuneFlowRuntime {
 
     private static volatile boolean fromBridge = true;
 
+    private static final com.tuneflow.core.media.PollPlanner PLANNER = new com.tuneflow.core.media.PollPlanner();
+    private static volatile boolean bridgeHadTrack;
+
     private static void poll() {
         long delay = settings.pollIntervalMs;
         try {
             // The Android companion reads the real MediaSession, so it works with free Spotify accounts. It is asked FIRST.
             // The Spotify Web API (optional) is only a fallback: for free accounts it often answers "204 nothing playing"
             // while a song is audibly playing, which used to hide the companion's data.
-            TrackSnapshot t = BridgeApi.readNowPlaying();
+            boolean webFallback = settings.spotifyEnabled && SpotifyService.loggedIn() && !bridgeHadTrack;
+            TrackSnapshot t = BridgeApi.readNowPlaying(PLANNER.waitMs(BridgeApi.pushCapable(), webFallback));
+            delay = PLANNER.delayAfter(BridgeApi.lastRequestOk(), BridgeApi.pushCapable(), settings.pollIntervalMs);
             fromBridge = t.hasTrack();
+            bridgeHadTrack = t.hasTrack();
             if (!t.hasTrack() && settings.spotifyEnabled && SpotifyService.loggedIn()) {
                 TrackSnapshot w = SpotifyService.read();
                 if (w != null && w.hasTrack()) { t = w; fromBridge = false; delay = Math.max(delay, 2000); }
             }
             TRACK.set(t);
             LyricsService.requestFor(t);
-            if (!t.connected) delay = Math.max(delay, 1500); // not reachable: retry every ~1.5 s so it connects soon after the app starts
         } catch (Throwable e) {
-            delay = 3000;
+            delay = 1000;
         } finally {
             try { poller.schedule(TuneFlowRuntime::poll, delay, TimeUnit.MILLISECONDS); } catch (Throwable ignored) { }
         }

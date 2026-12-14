@@ -49,6 +49,7 @@ public final class BridgeApi {
         long now = System.currentTimeMillis();
         l.add("Address: " + base + "/now-playing  port 38765 (Spotify OAuth uses 38766, a different port)");
         l.add("State: " + lastStatus);
+        l.add("Protocol: " + (pushCapable ? "push (long-poll, change counter " + seq + ")" : "polling (companion has no push support - update the APK)"));
         l.add("Requests ok/failed: " + okCount + "/" + failCount + (lastOkMs > 0 ? ", last success " + (now - lastOkMs) / 1000 + "s ago" : ", never succeeded"));
         if (!lastError.isEmpty()) l.add("Last error: " + lastError);
         if (!lastBody.isEmpty()) l.add("Last reply: " + lastBody);
@@ -113,9 +114,25 @@ public final class BridgeApi {
     private static volatile boolean connectLevelFailure;
 
     /** Tries the remembered loopback address first and, if it cannot even connect, the other family in the same poll. */
-    public static TrackSnapshot readNowPlaying() {
+    public static TrackSnapshot readNowPlaying() { return readNowPlaying(0); }
+
+    /** True when the last request got a valid HTTP answer (even "nothing playing"). False = could not talk to the companion. */
+    public static boolean lastRequestOk() { return lastOk; }
+    /** The companion supports push (long-poll with a change counter). */
+    public static boolean pushCapable() { return pushCapable; }
+    public static long lastSeq() { return seq; }
+
+    private static volatile boolean lastOk, pushCapable;
+    private static volatile long seq;
+
+    /**
+     * @param waitMs 0 = answer now. >0 and the companion supports push = the companion holds the request until the
+     *               song / play state changes (or waitMs passed), so changes arrive in milliseconds, not on the next poll.
+     */
+    public static TrackSnapshot readNowPlaying(long waitMs) {
         String first = base;
         connectLevelFailure = false;
+        waitForChange = waitMs;
         TrackSnapshot t = fetch(first);
         if (!t.connected && connectLevelFailure) {
             String other = first.equals(BASE4) ? BASE6 : BASE4;
@@ -130,18 +147,23 @@ public final class BridgeApi {
         return t;
     }
 
+    private static volatile long waitForChange;
+
     private static TrackSnapshot fetch(String baseUrl) {
         HttpURLConnection c = null;
         lastTryMs = System.currentTimeMillis();
+        lastOk = false;
+        boolean ok = false;
+        final long wait = (pushCapable && seq > 0) ? waitForChange : 0;
         try {
             // NO_PROXY: launchers may set a system proxy; loopback must never go through it.
-            c = (HttpURLConnection) URI.create(baseUrl + "/now-playing").toURL().openConnection(java.net.Proxy.NO_PROXY);
+            c = (HttpURLConnection) URI.create(baseUrl + "/now-playing" + (wait > 0 ? "?since=" + seq + "&wait=" + wait : "")).toURL().openConnection(java.net.Proxy.NO_PROXY);
             c.setRequestMethod("GET");
             c.setConnectTimeout(1500);
-            c.setReadTimeout(3000);
+            c.setReadTimeout((int) (3000 + wait));
             c.setUseCaches(false);
             c.setRequestProperty("Accept", "application/json");
-            c.setRequestProperty("Connection", "close");
+            // keep-alive (default): one TCP connection is reused for every request instead of a new one each time
             int code = c.getResponseCode();
             if (code != 200) { fail("companion answered HTTP " + code, null); return TrackSnapshot.disconnected(); }
             try (var in = c.getInputStream()) {
@@ -151,6 +173,8 @@ public final class BridgeApi {
                 try { t = GSON.fromJson(body, TrackSnapshot.class); }
                 catch (RuntimeException je) { fail("companion sent unreadable data", je); return TrackSnapshot.disconnected(); }
                 if (t == null) { fail("companion sent an empty reply", null); return TrackSnapshot.disconnected(); }
+                ok = true; lastOk = true;
+                seq = t.seq; pushCapable = t.seq > 0;
                 okCount++; lastOkMs = System.currentTimeMillis(); lastError = ""; lastHttp = 200;
                 lastTitle = (t.title == null ? "" : t.title) + (t.artist == null ? "" : " - " + t.artist);
                 lastReasonText = t.reason == null ? "" : t.reason;
@@ -175,7 +199,7 @@ public final class BridgeApi {
             fail("companion unreachable (" + e.getClass().getSimpleName() + ")", e);
             return TrackSnapshot.disconnected();
         } finally {
-            if (c != null) c.disconnect();
+            if (c != null && !ok) { seq = 0; c.disconnect(); }   // failed: forget the counter so the next request is a full read
         }
     }
 
@@ -187,8 +211,10 @@ public final class BridgeApi {
                 c = (HttpURLConnection) URI.create(base + "/control?action=" + action).toURL().openConnection(java.net.Proxy.NO_PROXY);
                 c.setRequestMethod("GET");
                 c.setConnectTimeout(500);
-                c.setReadTimeout(1000);
-                c.getResponseCode();
+                c.setReadTimeout(1500);
+                c.setUseCaches(false);
+                if (c.getResponseCode() > 0) { try (var in = c.getInputStream()) { in.readNBytes(1024); } catch (Exception ignored) { } } // drain: keeps the connection reusable
+                c = null;
             } catch (Exception ignored) {
                 // phone not reachable: the HUD will simply show "offline" on the next poll
             } finally {
