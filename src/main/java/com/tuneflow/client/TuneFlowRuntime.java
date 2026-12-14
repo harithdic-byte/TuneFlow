@@ -180,8 +180,9 @@ public final class TuneFlowRuntime {
         if (player != null && world != null && (s.skyAlways || t.hasTrack())) {
             SkyModel.State st = SKY.update(dt, world.getTimeOfDay(), world.getRainGradient(1f), player.getPitch(),
                 world.isSkyVisible(player.getBlockPos()), LIVE.accent(), LIVE.secondary(), LIVE.beat(), clockSec, s, perf);
-            SKY_OVERLAY.drawEffects(ctx, sw, sh, SKY, st, player.getYaw(), player.getPitch(),
-                LIVE.accent(), LIVE.secondary(), clockSec, perf, s);
+            if (!com.tuneflow.client.render3d.World3D.skyActive()) // the 2D sky is only the crash fallback; the 3D sky is drawn in the world
+                SKY_OVERLAY.drawEffects(ctx, sw, sh, SKY, st, player.getYaw(), player.getPitch(),
+                    LIVE.accent(), LIVE.secondary(), clockSec, perf, s);
             SKY_OVERLAY.drawSkyLyrics(ctx, sw, sh, st, lyrics, lyricPos, s, LIVE.accent(), dt);
         } else {
             SKY.disable();

@@ -358,6 +358,7 @@ public final class SettingsScreen extends Screen {
                 r.add(toggle("New song, new sky", () -> s.skyShuffle, v -> s.skyShuffle = v));
                 r.add(slider("Sky strength", 0.1f, 1f, 0.05f, () -> s.skyStrength, v -> s.skyStrength = v, v -> Math.round(v * 100) + "%"));
                 r.add(slider("Animation speed", 0.2f, 3f, 0.1f, () -> s.skySpeed, v -> s.skySpeed = v, v -> String.format("%.1fx", v)));
+                r.add(slider("3D sky detail", 0, 3, 1, () -> (float) s.skyQuality, v -> s.skyQuality = Math.round(v), v -> new String[] { "Auto", "Low", "Medium", "High" }[Math.round(v)]));
                 r.add(toggle("Show without music", () -> s.skyAlways, v -> s.skyAlways = v));
                 r.add(toggle("Also during the day", () -> s.skyDay, v -> s.skyDay = v));
                 r.add(toggle("Everywhere (faint when not looking up)", () -> s.skyEverywhere, v -> s.skyEverywhere = v));

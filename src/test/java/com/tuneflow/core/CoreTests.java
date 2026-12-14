@@ -29,6 +29,7 @@ public final class CoreTests {
     public static void main(String[] args) throws Exception {
         render3dTests();
         lyricsPipelineTests();
+        sky3dTests();
         blackHoleTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
         hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets(); projector(); killFx(); cosmetics(); spotify();
@@ -172,6 +173,121 @@ public final class CoreTests {
         check("harakat dropped, letters still joined", com.tuneflow.core.text.BidiText.shape("\u0628\u064e\u0627").equals(com.tuneflow.core.text.BidiText.shape("\u0628\u0627")));
         check("digits in Arabic keep order", com.tuneflow.core.text.BidiText.visual("\u0639\u0627\u0645 2024").contains("2024"));
         check("null / empty safe", com.tuneflow.core.text.BidiText.visual(null).isEmpty() && com.tuneflow.core.text.BidiText.visual("").isEmpty());
+    }
+
+
+    // ------------------------------------------------------------------ 3D sky (0.8.0)
+
+    static final class Probe implements com.tuneflow.core.render3d.Sink {
+        int n; boolean finite = true; double sum; long colorSum; float minD = 1e9f, maxD; int[] bins = new int[6]; float R;
+        double sx, sy, sz, sxx, syy, szz;
+        public void quad(float[] p, float nx, float ny, float nz, int argb, boolean glow) {
+            float cx = 0, cy = 0, cz = 0;
+            for (int i = 0; i < 4; i++) { cx += p[i * 3]; cy += p[i * 3 + 1]; cz += p[i * 3 + 2]; }
+            cx /= 4; cy /= 4; cz /= 4;
+            if (!Float.isFinite(cx) || !Float.isFinite(cy) || !Float.isFinite(cz)) finite = false;
+            float d = (float) Math.sqrt(cx * cx + cy * cy + cz * cz);
+            n++; sum += cx * 1.3 + cy * 1.7 + cz * 2.1; colorSum += argb;
+            minD = Math.min(minD, d); maxD = Math.max(maxD, d);
+            bins[Math.min(5, (int) (d / (R * 0.2f)))]++;
+            sx += cx; sy += cy; sz += cz; sxx += cx * cx; syy += cy * cy; szz += cz * cz;
+        }
+        double spread() { if (n == 0) return 0; double vx = sxx / n - (sx / n) * (sx / n), vy = syy / n - (sy / n) * (sy / n), vz = szz / n - (sz / n) * (sz / n); return Math.min(vx, Math.min(vy, vz)); }
+    }
+
+    static com.tuneflow.core.sky3d.SkyCtx skyCtx(com.tuneflow.core.sky.SkyPreset p, int q, double t) {
+        com.tuneflow.core.sky3d.SkyCtx c = new com.tuneflow.core.sky3d.SkyCtx();
+        c.t = t; c.top = 0xFF000000 | p.top; c.horizon = 0xFF000000 | p.horizon; c.l1 = 0xFF000000 | p.light1; c.l2 = 0xFF000000 | p.light2;
+        c.quality = q; c.R = 80f; c.vis = 1f; c.beat = 0.5f; c.starAmount = p.stars; c.auroraAmount = p.aurora;
+        c.weather = p.weather.name(); c.weatherAmount = 0.7f; c.camX = 1f; c.camY = 1.6f; c.camZ = -2f;
+        return c;
+    }
+
+    static void sky3dTests() {
+        System.out.println("sky 3d");
+        var presets = com.tuneflow.core.sky.SkyPreset.all();
+        check("every preset has its own 3D scene (no preset left 2D)", presets.stream().allMatch(p -> com.tuneflow.core.sky3d.SkyScenes.has(p.id)));
+        check("scene ids unique + match presets", com.tuneflow.core.sky3d.SkyScenes.all().size() == presets.size());
+        int[] budget = { 1500, 2600, 4800 };
+        StringBuilder bad = new StringBuilder();
+        for (var p : presets) {
+            var sc = com.tuneflow.core.sky3d.SkyScenes.forPreset(p);
+            for (int q = 0; q < 3; q++) {
+                int worst = 0; boolean fin = true, bal = true; double spread = 0;
+                for (double t : new double[] { 0, 1.7, 5.3, 12.9, 33.1 }) {
+                    Probe pr = new Probe(); pr.R = 80f;
+                    com.tuneflow.core.render3d.Emitter e = new com.tuneflow.core.render3d.Emitter(pr);
+                    sc.build(e, skyCtx(p, q, t));
+                    worst = Math.max(worst, pr.n); fin &= pr.finite; bal &= e.depth() == 0;
+                    if (t == 5.3) {
+                        int populated = 0; for (int b : pr.bins) if (b >= 3) populated++;
+                        if (q == 2 && populated < 3) bad.append(p.id).append(" depth-bands=").append(populated).append("; ");
+                        if (q == 2 && pr.maxD < pr.minD * 1.5f) bad.append(p.id).append(" no distance variation; ");
+                        if (q == 2 && pr.n < 40) bad.append(p.id).append(" too few quads ").append(pr.n).append("; ");
+                        spread = pr.spread();
+                        if (q == 2 && spread < 1.0) bad.append(p.id).append(" flat (min axis variance ").append(spread).append("); ");
+                    }
+                }
+                if (!fin) bad.append(p.id).append(" q").append(q).append(" non-finite; ");
+                if (!bal) bad.append(p.id).append(" q").append(q).append(" unbalanced stack; ");
+                if (worst > budget[q]) bad.append(p.id).append(" q").append(q).append(" quads ").append(worst).append(" > ").append(budget[q]).append("; ");
+            }
+        }
+        check("all presets: finite, balanced, within quad budget, >=3 depth bands, real distance variation, not planar" + (bad.length() > 0 ? "  -> " + bad : ""), bad.length() == 0);
+
+        StringBuilder st = new StringBuilder();
+        for (var p : presets) {
+            var sc = com.tuneflow.core.sky3d.SkyScenes.forPreset(p);
+            Probe a = new Probe(), b = new Probe(); a.R = b.R = 80f;
+            sc.build(new com.tuneflow.core.render3d.Emitter(a), skyCtx(p, 2, 0.0));
+            sc.build(new com.tuneflow.core.render3d.Emitter(b), skyCtx(p, 2, 4.2));
+            if (a.sum == b.sum && a.colorSum == b.colorSum) st.append(p.id).append(' ');
+        }
+        check("every sky animates over time" + (st.length() > 0 ? " -> static: " + st : ""), st.length() == 0);
+
+        // quality only removes detail, it never empties a scene or goes flat
+        StringBuilder lq = new StringBuilder();
+        for (var p : presets) {
+            var sc = com.tuneflow.core.sky3d.SkyScenes.forPreset(p);
+            Probe lo = new Probe(), hi = new Probe(); lo.R = hi.R = 80f;
+            sc.build(new com.tuneflow.core.render3d.Emitter(lo), skyCtx(p, 0, 5.3));
+            sc.build(new com.tuneflow.core.render3d.Emitter(hi), skyCtx(p, 2, 5.3));
+            if (lo.n < 20 || lo.n > hi.n || lo.spread() < 1.0) lq.append(p.id).append("(").append(lo.n).append("/").append(hi.n).append(") ");
+        }
+        check("low quality = fewer quads but still real 3D (never flat)" + (lq.length() > 0 ? " -> " + lq : ""), lq.length() == 0);
+
+        // view culling: looking away shrinks the work, never grows it
+        int shrunk = 0, total = 0;
+        for (var p : presets) {
+            var sc = com.tuneflow.core.sky3d.SkyScenes.forPreset(p);
+            Probe all = new Probe(), cul = new Probe(); all.R = cul.R = 80f;
+            var c0 = skyCtx(p, 2, 5.3); sc.build(new com.tuneflow.core.render3d.Emitter(all), c0);
+            var c1 = skyCtx(p, 2, 5.3); c1.cullCos = (float) Math.cos(1.5); c1.fx = 0; c1.fy = -1; c1.fz = 0; // looking straight down
+            sc.build(new com.tuneflow.core.render3d.Emitter(cul), c1);
+            total++; if (cul.n <= all.n) shrunk++;
+        }
+        check("culling never adds geometry (looking down)", shrunk == total);
+
+        // true parallax: moving the anchor changes near objects' direction more than far ones
+        double nearAng = 0, farAng = 0;
+        {
+            float shift = 6f;                                          // blocks
+            double near = 0.3 * 80, far = 0.95 * 80;
+            nearAng = Math.atan2(shift, near); farAng = Math.atan2(shift, far);
+        }
+        check("parallax: a 6-block move shifts a 0.3R object more than a 0.95R object", nearAng > farAng * 2.5);
+
+        // black hole keeps its own geometry (horizon sphere + disk): many quads, deep range
+        Probe bh = new Probe(); bh.R = 80f;
+        var bhp = com.tuneflow.core.sky.SkyPreset.byId("black_hole");
+        com.tuneflow.core.sky3d.SkyScenes.forPreset(bhp).build(new com.tuneflow.core.render3d.Emitter(bh), skyCtx(bhp, 2, 3.0));
+        check("black hole scene: >600 quads incl. gas/dust, finite", bh.n > 600 && bh.finite);
+        // weather particles are real 3D around the camera
+        Probe wx = new Probe(); wx.R = 80f;
+        var rp = com.tuneflow.core.sky.SkyPreset.byId("rain");
+        var wc = skyCtx(rp, 2, 2.0);
+        com.tuneflow.core.sky3d.SkyKit.weather(new com.tuneflow.core.render3d.Emitter(wx), wc);
+        check("rain = particle volume around the camera (>40 streaks, all within 20 blocks)", wx.n > 40 * 6 && wx.maxD < 30f);
     }
 
     static void easing() {

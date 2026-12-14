@@ -99,8 +99,8 @@ public final class World3D {
     /** False once the 3D path threw repeatedly; WorldFx then falls back to the old 2D overlay so the mod still works. */
     public static boolean active() { return !failedPermanently; }
 
-    /** True while the 3D black-hole sky is in charge (the flat 2D vortex layer is then not drawn). */
-    public static boolean skyActive() { return !failedPermanently && !SkyHole3D.failed; }
+    /** True while the 3D sky is in charge (the flat 2D sky layers are then not drawn). */
+    public static boolean skyActive() { return !failedPermanently && !Sky3D.failed; }
 
     public static void register() {
         WorldRenderEvents.BEFORE_ENTITIES.register(World3D::render);
@@ -133,7 +133,7 @@ public final class World3D {
         boolean stackHasCamera = tx * tx + ty * ty + tz * tz > 0.25;
         double ox = stackHasCamera ? 0 : -cam.x, oy = stackHasCamera ? 0 : -cam.y, oz = stackHasCamera ? 0 : -cam.z;
 
-        SkyHole3D.draw(ctx, mc, s, now, tp, cam, stackHasCamera);   // sky first, so effects and cosmetics draw over it
+        Sky3D.draw(ctx, mc, s, now, tp, cam, stackHasCamera);   // sky first, so effects and cosmetics draw over it
 
         boolean haveFx = !fxs.manager().list().isEmpty();
         boolean haveCos = s.cosmetics && !player.isSpectator() && (!s.cosHead.isEmpty() || !s.cosFace.isEmpty() || !s.cosBack.isEmpty()

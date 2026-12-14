@@ -74,6 +74,7 @@ public final class TuneFlowSettings {
     public int customTop = 0xFF0A0F24, customHorizon = 0xFF23306A, customLight1 = 0xFF3CE8FF, customLight2 = 0xFFFF6CD0;
     public String customWeather = "NONE";
     public boolean skyWords = false;    // sky lyrics word by word
+    public int skyQuality = 0;          // 3D sky detail: 0 auto (follows the performance governor), 1 low, 2 medium, 3 high
 
     // ---- Kill effects ----
     public boolean killFx = true;
@@ -136,6 +137,7 @@ public final class TuneFlowSettings {
         accentPreset = Math.floorMod(accentPreset, PRESET_COLORS.length);
         pollIntervalMs = clamp(pollIntervalMs, 500, 5000);
         lyricOffsetMs = clamp(lyricOffsetMs, -2000, 2000);
+        skyQuality = clamp(skyQuality, 0, 3);
         lyricsX = clamp(lyricsX, 0f, 1f); lyricsY = clamp(lyricsY, 0.05f, 0.98f);
         lyricsScale = clamp(lyricsScale, 0.7f, 3f); lyricsOpacity = clamp(lyricsOpacity, 0.2f, 1f);
         customAccent = customAccent | 0xFF000000;
@@ -182,6 +184,7 @@ public final class TuneFlowSettings {
         spotifyEnabled = o.spotifyEnabled; spotifyClientId = o.spotifyClientId;
         accentMode = o.accentMode; accentPreset = o.accentPreset; customAccent = o.customAccent;
         perfMode = o.perfMode; pollIntervalMs = o.pollIntervalMs; lyricOffsetMs = o.lyricOffsetMs;
+        skyQuality = o.skyQuality;
         lyricsHud = o.lyricsHud; lyricsX = o.lyricsX; lyricsY = o.lyricsY; lyricsScale = o.lyricsScale;
         lyricsOpacity = o.lyricsOpacity; lyricsBackdrop = o.lyricsBackdrop; lyricsNext = o.lyricsNext;
     }
@@ -295,6 +298,7 @@ public final class TuneFlowSettings {
         perfMode = gete(p, "perfMode", PerfMode.AUTO);
         pollIntervalMs = geti(p, "pollIntervalMs", 1000);
         lyricOffsetMs = geti(p, "lyricOffsetMs", 0);
+        skyQuality = geti(p, "skyQuality", 0);
         lyricsHud = getb(p, "lyricsHud", true);
         lyricsX = getf(p, "lyricsX", 0.5f); lyricsY = getf(p, "lyricsY", 0.80f);
         lyricsScale = getf(p, "lyricsScale", 1.3f); lyricsOpacity = getf(p, "lyricsOpacity", 1f);
@@ -370,6 +374,7 @@ public final class TuneFlowSettings {
         p.setProperty("perfMode", perfMode.name());
         p.setProperty("pollIntervalMs", Integer.toString(pollIntervalMs));
         p.setProperty("lyricOffsetMs", Integer.toString(lyricOffsetMs));
+        p.setProperty("skyQuality", Integer.toString(skyQuality));
         p.setProperty("lyricsHud", Boolean.toString(lyricsHud));
         p.setProperty("lyricsX", Float.toString(lyricsX)); p.setProperty("lyricsY", Float.toString(lyricsY));
         p.setProperty("lyricsScale", Float.toString(lyricsScale)); p.setProperty("lyricsOpacity", Float.toString(lyricsOpacity));
