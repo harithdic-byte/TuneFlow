@@ -105,7 +105,7 @@ public final class HudController {
         boolean wantExpanded = switch (s.layout) {
             case COMPACT -> false;
             case EXPANDED -> true;
-            case AUTO -> hasLyrics && s.showLyrics;
+            case AUTO -> hasLyrics && s.showLyrics && !s.lyricsHud;
         };
         expand.target = wantExpanded ? 1f : 0f;
         if (s.reducedMotion) { expand.snap(expand.target); } else { expand.update(dtA); }

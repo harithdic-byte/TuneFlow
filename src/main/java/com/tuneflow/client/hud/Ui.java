@@ -4,6 +4,9 @@ import com.tuneflow.core.color.Argb;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.text.OrderedText;
+import net.minecraft.text.Text;
+import com.tuneflow.core.text.BidiText;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -19,11 +22,28 @@ public final class Ui {
 
     public static TextRenderer font() { return MinecraftClient.getInstance().textRenderer; }
 
-    public static int textWidth(String s) { return s == null || s.isEmpty() ? 0 : font().getWidth(s); }
+    private static final Map<String, OrderedText> RTL = new HashMap<>();
+
+    /** Arabic / Hebrew text, shaped and reordered by us (vanilla only does this when the game language is RTL). */
+    private static OrderedText rtl(String s) {
+        OrderedText o = RTL.get(s);
+        if (o == null) {
+            if (RTL.size() > 300) RTL.clear();
+            o = Text.literal(BidiText.visual(s)).asOrderedText();
+            RTL.put(s, o);
+        }
+        return o;
+    }
+
+    public static int textWidth(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        return BidiText.needs(s) ? font().getWidth(rtl(s)) : font().getWidth(s);
+    }
 
     public static void text(DrawContext c, String s, int x, int y, int color, boolean shadow) {
         if (s == null || s.isEmpty() || Argb.a(color) < 5) return; // alpha < 4 would render opaque in vanilla
-        c.drawText(font(), s, x, y, color, shadow);
+        if (BidiText.needs(s)) c.drawText(font(), rtl(s), x, y, color, shadow);
+        else c.drawText(font(), s, x, y, color, shadow);
     }
 
     public static void textRight(DrawContext c, String s, int right, int y, int color, boolean shadow) {

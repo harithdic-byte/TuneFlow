@@ -1,1 +1,1 @@
-package net.minecraft.client.font; public class TextRenderer { public int getWidth(String s){return s.length()*6;} }
+package net.minecraft.client.font; import net.minecraft.text.OrderedText; public class TextRenderer { public int getWidth(String s){return s.length()*6;} public int getWidth(OrderedText s){return s.toString().length()*6;} }

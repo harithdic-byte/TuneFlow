@@ -106,6 +106,15 @@ public final class TuneFlowSettings {
     public int pollIntervalMs = 1000;   // 500 - 5000
     public int lyricOffsetMs = 0;       // -2000 .. 2000 (positive = lyrics appear later)
 
+    // ---- Lyrics HUD (standalone, independent of the song card) ----
+    public boolean lyricsHud = true;
+    public float lyricsX = 0.5f;        // 0..1 horizontal centre of the block
+    public float lyricsY = 0.80f;       // 0..1 vertical position of the current line
+    public float lyricsScale = 1.3f;    // 0.7 .. 3
+    public float lyricsOpacity = 1f;    // 0.2 .. 1
+    public boolean lyricsBackdrop = true;
+    public boolean lyricsNext = true;   // show the next line (and the previous one, dimmed)
+
     public void normalize() {
         hudScale = clamp(hudScale, 0.6f, 1.8f);
         hudOpacity = clamp(hudOpacity, 0.3f, 1f);
@@ -127,6 +136,8 @@ public final class TuneFlowSettings {
         accentPreset = Math.floorMod(accentPreset, PRESET_COLORS.length);
         pollIntervalMs = clamp(pollIntervalMs, 500, 5000);
         lyricOffsetMs = clamp(lyricOffsetMs, -2000, 2000);
+        lyricsX = clamp(lyricsX, 0f, 1f); lyricsY = clamp(lyricsY, 0.05f, 0.98f);
+        lyricsScale = clamp(lyricsScale, 0.7f, 3f); lyricsOpacity = clamp(lyricsOpacity, 0.2f, 1f);
         customAccent = customAccent | 0xFF000000;
         killFxStrength = clamp(killFxStrength, 0.2f, 1.5f);
         killFxSpeed = clamp(killFxSpeed, 0.5f, 2f);
@@ -171,6 +182,8 @@ public final class TuneFlowSettings {
         spotifyEnabled = o.spotifyEnabled; spotifyClientId = o.spotifyClientId;
         accentMode = o.accentMode; accentPreset = o.accentPreset; customAccent = o.customAccent;
         perfMode = o.perfMode; pollIntervalMs = o.pollIntervalMs; lyricOffsetMs = o.lyricOffsetMs;
+        lyricsHud = o.lyricsHud; lyricsX = o.lyricsX; lyricsY = o.lyricsY; lyricsScale = o.lyricsScale;
+        lyricsOpacity = o.lyricsOpacity; lyricsBackdrop = o.lyricsBackdrop; lyricsNext = o.lyricsNext;
     }
 
     // ------------------------------------------------------------------ persistence
@@ -282,6 +295,10 @@ public final class TuneFlowSettings {
         perfMode = gete(p, "perfMode", PerfMode.AUTO);
         pollIntervalMs = geti(p, "pollIntervalMs", 1000);
         lyricOffsetMs = geti(p, "lyricOffsetMs", 0);
+        lyricsHud = getb(p, "lyricsHud", true);
+        lyricsX = getf(p, "lyricsX", 0.5f); lyricsY = getf(p, "lyricsY", 0.80f);
+        lyricsScale = getf(p, "lyricsScale", 1.3f); lyricsOpacity = getf(p, "lyricsOpacity", 1f);
+        lyricsBackdrop = getb(p, "lyricsBackdrop", true); lyricsNext = getb(p, "lyricsNext", true);
         normalize();
     }
 
@@ -353,6 +370,10 @@ public final class TuneFlowSettings {
         p.setProperty("perfMode", perfMode.name());
         p.setProperty("pollIntervalMs", Integer.toString(pollIntervalMs));
         p.setProperty("lyricOffsetMs", Integer.toString(lyricOffsetMs));
+        p.setProperty("lyricsHud", Boolean.toString(lyricsHud));
+        p.setProperty("lyricsX", Float.toString(lyricsX)); p.setProperty("lyricsY", Float.toString(lyricsY));
+        p.setProperty("lyricsScale", Float.toString(lyricsScale)); p.setProperty("lyricsOpacity", Float.toString(lyricsOpacity));
+        p.setProperty("lyricsBackdrop", Boolean.toString(lyricsBackdrop)); p.setProperty("lyricsNext", Boolean.toString(lyricsNext));
         // Legacy 0.1 key kept so downgrading does not lose the HUD toggle.
         p.setProperty("miniHud", Boolean.toString(hudMode != HudMode.OFF));
     }

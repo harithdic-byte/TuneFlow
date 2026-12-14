@@ -331,7 +331,14 @@ public final class SettingsScreen extends Screen {
                 r.add(toggle("Album cover", () -> s.showCover, v -> s.showCover = v));
                 r.add(toggle("Progress bar", () -> s.showProgress, v -> s.showProgress = v));
                 r.add(toggle("Equalizer bars", () -> s.showEqualizer, v -> s.showEqualizer = v));
-                r.add(toggle("Lyrics in HUD", () -> s.showLyrics, v -> s.showLyrics = v));
+                r.add(toggle("Lyrics HUD (on screen)", () -> s.lyricsHud, v -> s.lyricsHud = v));
+                r.add(slider("Lyrics position X", 0f, 1f, 0.01f, () -> s.lyricsX, v -> s.lyricsX = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Lyrics position Y", 0.05f, 0.98f, 0.01f, () -> s.lyricsY, v -> s.lyricsY = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Lyrics size", 0.7f, 3f, 0.05f, () -> s.lyricsScale, v -> s.lyricsScale = v, v -> Math.round(v * 100) + "%"));
+                r.add(slider("Lyrics opacity", 0.2f, 1f, 0.05f, () -> s.lyricsOpacity, v -> s.lyricsOpacity = v, v -> Math.round(v * 100) + "%"));
+                r.add(toggle("Lyrics: previous / next lines", () -> s.lyricsNext, v -> s.lyricsNext = v));
+                r.add(toggle("Lyrics: dark backdrop", () -> s.lyricsBackdrop, v -> s.lyricsBackdrop = v));
+                r.add(toggle("Lyrics inside song card (when HUD off)", () -> s.showLyrics, v -> s.showLyrics = v));
                 r.add(slider("Lyric lines", 1, 3, 1, () -> (float) s.lyricRows, v -> s.lyricRows = Math.round(v), v -> Integer.toString(Math.round(v))));
                 r.add(toggle("Glow", () -> s.glow, v -> s.glow = v));
             }
@@ -430,7 +437,11 @@ public final class SettingsScreen extends Screen {
                     TrackSnapshot x = TuneFlowRuntime.TRACK.get();
                     return x.hasTrack() ? Ui.fit(x.displayTitle() + " - " + x.displayArtist(), 150) : "-";
                 }));
-                r.add(info("Lyrics", () -> LyricsService.status().name().toLowerCase()));
+                r.add(info("Lyrics", () -> {
+                    var ls = LyricsService.state();
+                    String why = ls.reason() == null || ls.reason().isEmpty() ? "" : " (" + ls.reason() + ")";
+                    return Ui.fit(ls.status().name().toLowerCase() + why, 175);
+                }));
                 r.add(slider("Lyrics timing", -2000, 2000, 50, () -> (float) s.lyricOffsetMs, v -> s.lyricOffsetMs = Math.round(v), v -> (v > 0 ? "+" : "") + Math.round(v) + " ms"));
                 r.add(new ButtonsRow(new String[] { "Prev", "Play / Pause", "Next" },
                     new Runnable[] { () -> TuneFlowRuntime.control("previous"), () -> TuneFlowRuntime.control("play_pause"), () -> TuneFlowRuntime.control("next") }));

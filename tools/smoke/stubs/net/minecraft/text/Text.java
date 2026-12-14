@@ -1,1 +1,3 @@
-package net.minecraft.text; public interface Text { static Text literal(String s){return null;} }
+package net.minecraft.text;
+public interface Text { OrderedText asOrderedText();
+  static Text literal(String s){ return () -> new OrderedText(){ public String toString(){ return s; } }; } }

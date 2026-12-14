@@ -34,6 +34,37 @@ public class Smoke {
         }
       }
     }
+    // ---- LyricsHud: synced EN/AR, unsynced, statuses, track change
+    {
+      TuneFlowSettings s=new TuneFlowSettings(); s.lyricsHud=true; s.normalize();
+      Lyrics en=LrcParser.parse("[00:01.00]Hello there\n[00:04.00]General Kenobi what a long line to scale down on the screen\n[00:08.00]Bye");
+      Lyrics ar=LrcParser.parse("[00:01.00]\u0645\u0631\u062d\u0628\u0627 \u0628\u0643\n[00:04.00]\u0623\u0647\u0644\u0627 \u0648\u0633\u0647\u0644\u0627 \u0628\u0643\u0645 \u062c\u0645\u064a\u0639\u0627");
+      var rs=java.util.List.of(
+        new LyricsService.State("k1",LyricsService.Status.READY,en,java.util.List.of(),"",""),
+        new LyricsService.State("k2",LyricsService.Status.READY,ar,java.util.List.of(),"",""),
+        new LyricsService.State("k3",LyricsService.Status.UNSYNCED,Lyrics.EMPTY,java.util.List.of("one","two","three"),"",""),
+        new LyricsService.State("k4",LyricsService.Status.NONE,Lyrics.EMPTY,java.util.List.of(),"no matching song",""),
+        new LyricsService.State("k5",LyricsService.Status.OFFLINE,Lyrics.EMPTY,java.util.List.of(),"x",""));
+      int drawn=0; boolean staleShown=false;
+      for (float scale: new float[]{0.7f,1.3f,3f}) for (boolean nx: new boolean[]{true,false}) for (boolean bd: new boolean[]{true,false}) {
+        s.lyricsScale=scale; s.lyricsNext=nx; s.lyricsBackdrop=bd; s.normalize();
+        LyricsHud h=new LyricsHud(); DrawContext c=new DrawContext();
+        for (var st: rs) for (int f=0; f<400; f++) {
+          c.reset();
+          try { h.draw(c,854,480,st.key(),st,f*30L,s,0xFF9B7BFF,1f/60f); } catch(Throwable e){ check("lyrics hud no exception "+st.key()+": "+e,false); break; }
+          if (c.fills>0||c.texts>0) drawn++;
+          if (c.m.depth()!=0||c.scissor!=0) { check("lyrics hud balanced "+st.key()+" f"+f,false); break; }
+        }
+      }
+      check("lyrics hud drew text", drawn>0);
+      // a previous song's lyrics must never be drawn for another track
+      LyricsHud h2=new LyricsHud(); DrawContext c2=new DrawContext();
+      for (int f=0; f<120; f++){ c2.reset(); h2.draw(c2,854,480,"OTHER-TRACK",rs.get(0),3000,s,0xFF9B7BFF,1f/60f); for(String d: c2.drawn) if(d.contains("Hello")||d.contains("Kenobi")) staleShown=true; }
+      check("stale lyrics of another track are not shown", !staleShown);
+      LyricsHud h3=new LyricsHud(); DrawContext c3=new DrawContext(); s.lyricsHud=false;
+      for (int f=0; f<60; f++){ c3.reset(); h3.draw(c3,854,480,"k1",rs.get(0),3000,s,0xFF9B7BFF,1f/60f); }
+      check("lyrics hud off draws nothing", c3.texts==0 && c3.fills==0);
+    }
     check("no text-alpha violations", DrawContext.violations.isEmpty()); if(!DrawContext.violations.isEmpty()) System.out.println(DrawContext.violations.get(0));
     System.out.println("HUD combos="+combos+" frames="+frames+" max fill calls/frame="+maxFills);
     check("fill budget per frame < 1200", maxFills<1200);

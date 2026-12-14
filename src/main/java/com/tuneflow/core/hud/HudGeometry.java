@@ -24,7 +24,7 @@ public final class HudGeometry {
         float compactH = PAD * 2 + (s.showCover ? COVER : 22);
         float extra = 0;
         if (s.showProgress) extra += 11;
-        if (s.showLyrics) extra += s.lyricRows * LYRIC_ROW_H + 5;
+        if (s.showLyrics && !s.lyricsHud) extra += s.lyricRows * LYRIC_ROW_H + 5;
         float expandedH = compactH + extra;
         float e = Math.max(0f, Math.min(1f, expand));
         g.w = Easing.lerp(COMPACT_W, EXPANDED_W, e) + (expand > 1f ? (expand - 1f) * 6f : 0f);

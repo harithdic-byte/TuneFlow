@@ -32,6 +32,7 @@ public final class TuneFlowRuntime {
     public static volatile TuneFlowSettings settings = new TuneFlowSettings();
     public static final AtomicReference<TrackSnapshot> TRACK = new AtomicReference<>(TrackSnapshot.disconnected());
     public static final HudView LIVE = new HudView();
+    public static final com.tuneflow.client.hud.LyricsHud LYRICS_HUD = new com.tuneflow.client.hud.LyricsHud();
     public static final SkyModel SKY = new SkyModel();
     public static final SkyOverlay SKY_OVERLAY = new SkyOverlay();
     public static final PerfGovernor PERF = new PerfGovernor();
@@ -185,6 +186,7 @@ public final class TuneFlowRuntime {
             WorldFx.INSTANCE.render(ctx, sw, sh, clockSec, dt, s, perf); // kill effects + in-world cosmetics
         }
 
+        LYRICS_HUD.draw(ctx, sw, sh, t.hasTrack() ? t.key() : "", LyricsService.state(), lyricPos, s, LIVE.accent(), dt);
         LIVE.draw(ctx, sw, sh, pos, CLOCK.durationMs(), lyrics, LyricsService.status(), s, perf);
         autosave();
     }

@@ -28,6 +28,7 @@ public final class CoreTests {
 
     public static void main(String[] args) throws Exception {
         render3dTests();
+        lyricsPipelineTests();
         blackHoleTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
         hudController(); geometry(); marquee(); equalizer(); sky(); perf(); skyPresets(); projector(); killFx(); cosmetics(); spotify();
@@ -36,6 +37,132 @@ public final class CoreTests {
     }
 
     // ------------------------------------------------------------------ tests
+
+
+    // ------------------------------------------------------------------ lyrics pipeline (0.8.0)
+
+    /** Fake LRCLIB: url fragment -> body. Missing = 404 (null). */
+    static com.tuneflow.core.lyrics.LyricsResolver.Http fake(java.util.Map<String, String> routes, java.util.List<String> log, boolean offline) {
+        return url -> {
+            log.add(url);
+            if (offline) throw new java.io.IOException("unreachable");
+            for (var e : routes.entrySet()) if (url.contains(e.getKey())) return e.getValue();
+            return null;
+        };
+    }
+
+    static String rec(String track, String artist, String album, int dur, String synced, String plain, boolean instr) {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        o.addProperty("trackName", track); o.addProperty("artistName", artist); o.addProperty("albumName", album);
+        o.addProperty("duration", dur); o.addProperty("instrumental", instr);
+        if (synced != null) o.addProperty("syncedLyrics", synced);
+        if (plain != null) o.addProperty("plainLyrics", plain);
+        return o.toString();
+    }
+
+    static void lyricsPipelineTests() {
+        System.out.println("lyrics pipeline");
+        var R = com.tuneflow.core.lyrics.LyricsResolver.class;
+        String lrc = "[00:01.00]Hello there\n[00:05.50]Second line\n[00:09.00]Third";
+        try {
+            // 1. exact synced hit
+            var log = new java.util.ArrayList<String>();
+            var r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/get", rec("Hello", "Adele", "25", 295, lrc, "x", false)), log, false), "Hello", "Adele", "25", 295_000);
+            check("exact match -> SYNCED with 3 timed lines", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.SYNCED && r.synced().size() == 3 && r.synced().get(1).timeMs() == 5500);
+
+            // 2. wrong song with similar name must NOT be used
+            log.clear();
+            var wrong = "[" + rec("Hello Goodbye", "The Beatles", "", 210, lrc, "a", false) + "," + rec("Hello", "Lionel Richie", "", 295, lrc, "a", false) + "]";
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/search", wrong), log, false), "Hello", "Adele", "25", 295_000);
+            check("similar title / other artist is rejected", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.NONE);
+
+            // 3. search picks the right one among many
+            var many = "[" + rec("Hello", "Lionel Richie", "", 295, "[00:01.00]WRONG", "a", false) + "," + rec("Hello", "Adele", "25", 296, lrc, "a", false) + "]";
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/search?track_name", many), new java.util.ArrayList<>(), false), "Hello", "Adele", "25", 295_000);
+            check("search: right artist chosen, wrong artist skipped", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.SYNCED && r.synced().textAt(0).equals("Hello there"));
+
+            // 4. same song but a very different duration -> timestamps not trusted, plain only
+            var live = rec("Hello", "Adele", "25", 400, lrc, "Hello there\nSecond line", false);
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/get", live), new java.util.ArrayList<>(), false), "Hello", "Adele", "25", 295_000);
+            check("duration mismatch -> PLAIN (not claimed as synced)", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.PLAIN && r.synced().isEmpty() && r.plain().size() == 2);
+
+            // 5. plain only provider
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/get", rec("Hello", "Adele", "25", 295, null, "l1\nl2\n\nl3", false)), new java.util.ArrayList<>(), false), "Hello", "Adele", "25", 295_000);
+            check("untimed lyrics -> PLAIN with 3 non-empty lines", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.PLAIN && r.plain().size() == 3);
+
+            // 6. instrumental
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/get", rec("Ambient", "Brian", "", 200, null, null, true)), new java.util.ArrayList<>(), false), "Ambient", "Brian", "", 200_000);
+            check("instrumental flagged", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.INSTRUMENTAL);
+
+            // 7. nothing found
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of(), new java.util.ArrayList<>(), false), "Nope", "Nobody", "", 100_000);
+            check("not found -> NONE (never the title as lyrics)", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.NONE && r.synced().isEmpty() && r.plain().isEmpty());
+
+            // 8. malformed JSON is not a crash
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api", "{not json"), new java.util.ArrayList<>(), false), "Hello", "Adele", "25", 295_000);
+            check("invalid JSON -> NONE, no exception", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.NONE);
+
+            // 9. network failure surfaces as IOException (so the caller retries instead of caching "none")
+            boolean threw = false;
+            try { com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of(), new java.util.ArrayList<>(), true), "Hello", "Adele", "25", 295_000); }
+            catch (java.io.IOException e) { threw = true; }
+            check("offline -> IOException (not cached as 'no lyrics')", threw);
+
+            // 10. Arabic song
+            String ar = "[00:02.00]\u0645\u0631\u062d\u0628\u0627 \u0628\u0643\n[00:06.00]\u0623\u0647\u0644\u0627 \u0648\u0633\u0647\u0644\u0627";
+            r = com.tuneflow.core.lyrics.LyricsResolver.resolve(fake(java.util.Map.of("api/get", rec("\u0623\u062d\u0628\u0643", "\u0641\u064a\u0631\u0648\u0632", "", 180, ar, null, false)), new java.util.ArrayList<>(), false),
+                "\u0623\u062d\u0628\u0643", "\u0641\u064a\u0631\u0648\u0632", "", 180_000);
+            check("Arabic song matched with Arabic lyrics", r.kind() == com.tuneflow.core.lyrics.LyricsResolver.Kind.SYNCED && r.synced().textAt(1).startsWith("\u0623\u0647\u0644\u0627"));
+        } catch (Exception e) { check("lyrics pipeline threw " + e, false); }
+
+        // matcher normalisation
+        var M = com.tuneflow.core.lyrics.TrackMatcher.class;
+        check("feat./remaster suffixes ignored", com.tuneflow.core.lyrics.TrackMatcher.normTitle("Song (feat. X) - Remastered 2011").equals(com.tuneflow.core.lyrics.TrackMatcher.normTitle("Song")));
+        check("live version is a different song", !com.tuneflow.core.lyrics.TrackMatcher.normTitle("Song - Live").equals(com.tuneflow.core.lyrics.TrackMatcher.normTitle("Song")));
+        check("artist lists overlap", com.tuneflow.core.lyrics.TrackMatcher.match("Song", "A, B", "", 100, "Song", "B", "", 100).verdict() == com.tuneflow.core.lyrics.TrackMatcher.Verdict.SYNC_OK);
+        check("different artist rejected", com.tuneflow.core.lyrics.TrackMatcher.match("Song", "A", "", 100, "Song", "C", "", 100).verdict() == com.tuneflow.core.lyrics.TrackMatcher.Verdict.REJECT);
+        check("alef/teh-marbuta folding", com.tuneflow.core.lyrics.TrackMatcher.normTitle("\u0623\u063a\u0646\u064a\u0629").equals(com.tuneflow.core.lyrics.TrackMatcher.normTitle("\u0627\u063a\u0646\u064a\u0647")));
+
+        // plain parser strips tags
+        var pl = LrcParser.parsePlain("[ar:Someone]\n[00:01.00]one\n\ntwo");
+        check("parsePlain drops metadata + timestamps", pl.size() == 2 && pl.get(0).equals("one"));
+
+        // unsynced lyrics must never report a timed index
+        check("EMPTY lyrics indexAt = -1", Lyrics.EMPTY.indexAt(5000) == -1);
+
+        // sync behaviour: line index follows the position, seek back works, nothing before the first line
+        Lyrics ly = LrcParser.parse("[00:10.00]a\n[00:20.00]b\n[00:30.00]c");
+        check("before first line -> -1", ly.indexAt(5000) == -1);
+        check("seek forward -> line b", ly.indexAt(21_000) == 1);
+        check("seek back -> line a", ly.indexAt(11_000) == 0);
+
+        // paused clock does not advance lyrics
+        com.tuneflow.core.media.PlaybackClock clk = new com.tuneflow.core.media.PlaybackClock();
+        TrackSnapshot tp = track("s", false, 19_000, 100_000);
+        clk.update(tp, 0L);
+        long p0 = clk.positionMs(0L), p1 = clk.positionMs(30_000_000_000L);
+        check("paused: position (and so lyric line) frozen", p0 == p1 && ly.indexAt(p1) == 0);
+        TrackSnapshot tq = track("s", true, 19_000, 100_000);
+        clk.update(tq, 30_000_000_000L);
+        check("resume: advances to next line", ly.indexAt(clk.positionMs(32_000_000_000L)) == 1);
+        TrackSnapshot other = track("other song", true, 0, 100_000);
+        clk.update(other, 33_000_000_000L);
+        check("track change resets position", clk.positionMs(33_000_000_000L) == 0);
+
+        // Arabic shaping + bidi
+        String mar = com.tuneflow.core.text.BidiText.shape("\u0645\u0631\u062d\u0628\u0627");
+        check("shaping: marhaba joins into presentation forms", mar.equals("\uFEE3\uFEAE\uFEA3\uFE92\uFE8E"));
+        check("bidi: visual order is reversed for pure Arabic", com.tuneflow.core.text.BidiText.visual("\u0645\u0631\u062d\u0628\u0627").equals("\uFE8E\uFE92\uFEA3\uFEAE\uFEE3"));
+        check("English untouched (fast path)", "Hello world".equals(com.tuneflow.core.text.BidiText.visual("Hello world")));
+        String mixed = com.tuneflow.core.text.BidiText.visual("\u0645\u0631\u062d\u0628\u0627 Minecraft");
+        check("mixed line: Latin word stays readable (not reversed)", mixed.contains("Minecraft") && !mixed.contains("tfarcenim"));
+        String lamAlef = com.tuneflow.core.text.BidiText.shape("\u0644\u0627");
+        check("lam-alef ligature", lamAlef.equals("\uFEFB"));
+        check("isRtl detects Arabic / English", com.tuneflow.core.text.BidiText.isRtl("\u0623\u0647\u0644\u0627") && !com.tuneflow.core.text.BidiText.isRtl("Hello \u0623"));
+        check("harakat dropped, letters still joined", com.tuneflow.core.text.BidiText.shape("\u0628\u064e\u0627").equals(com.tuneflow.core.text.BidiText.shape("\u0628\u0627")));
+        check("digits in Arabic keep order", com.tuneflow.core.text.BidiText.visual("\u0639\u0627\u0645 2024").contains("2024"));
+        check("null / empty safe", com.tuneflow.core.text.BidiText.visual(null).isEmpty() && com.tuneflow.core.text.BidiText.visual("").isEmpty());
+    }
 
     static void easing() {
         for (Easing.Curve c : Easing.Curve.values()) {
@@ -268,7 +395,7 @@ public final class CoreTests {
         check("reducedMotion: fade only (slide=1, scale=1)", f.slide == 1f && f.scale == 1f);
 
         // layout AUTO expands when lyrics exist, springs smoothly
-        s.reducedMotion = false; s.layout = TuneFlowSettings.Layout.AUTO; s.hudMode = TuneFlowSettings.HudMode.ALWAYS;
+        s.lyricsHud = false; s.reducedMotion = false; s.layout = TuneFlowSettings.Layout.AUTO; s.hudMode = TuneFlowSettings.HudMode.ALWAYS;
         HudController h5 = new HudController();
         for (int i = 0; i < 30; i++) f = h5.update(1f / 60f, a, s, false, false);
         float compact = f.expand;

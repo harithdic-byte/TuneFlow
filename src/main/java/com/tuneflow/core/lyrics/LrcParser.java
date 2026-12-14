@@ -48,6 +48,19 @@ public final class LrcParser {
         return new Lyrics(dedup);
     }
 
+    /** Plain (un-timed) lyrics: one entry per non-empty line, any [mm:ss] tags and LRC metadata removed. */
+    public static List<String> parsePlain(String text) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isBlank()) return out;
+        for (String raw : text.split("\\R")) {
+            String line = WORD_TAG.matcher(TIME.matcher(raw).replaceAll("")).replaceAll("").strip();
+            if (line.isEmpty()) continue;
+            if (line.matches("^\\[[a-zA-Z]+:.*]$")) continue; // [ar:..] [ti:..]
+            out.add(line);
+        }
+        return out;
+    }
+
     private static long toMs(String min, String sec, String frac) {
         long ms = Long.parseLong(min) * 60_000L + Long.parseLong(sec) * 1000L;
         if (frac != null && !frac.isEmpty()) {

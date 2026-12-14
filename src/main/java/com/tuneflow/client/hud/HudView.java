@@ -197,7 +197,7 @@ public final class HudView {
             drawProgress(c, P, top, W, posMs, durMs, eA, acc, sec);
             top += 11;
         }
-        if (s.showLyrics) {
+        if (s.showLyrics && !s.lyricsHud) {
             drawLyrics(c, P, top, W, posMs, lyrics, lstatus, s, eA, acc);
         }
     }
@@ -283,7 +283,7 @@ public final class HudView {
         final int rows = s.lyricRows, RH = HudGeometry.LYRIC_ROW_H;
         final int boxW = W - 2 * P;
         if (lyrics == null || lyrics.isEmpty()) {
-            String msg = st == LyricsService.Status.LOADING ? "Loading lyrics..." : (st == LyricsService.Status.NONE ? "No synced lyrics" : "");
+            String msg = switch (st) { case LOADING -> "Loading lyrics..."; case NONE -> "No lyrics found"; case UNSYNCED -> "Lyrics not synced"; case OFFLINE -> "Lyrics: offline"; case INSTRUMENTAL -> "Instrumental"; default -> ""; };
             Ui.text(c, msg, P, top + 1, Argb.mulAlpha(0xFF7F8FA0, alpha), false);
             return;
         }
