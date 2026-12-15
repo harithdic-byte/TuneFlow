@@ -67,6 +67,8 @@ final class Bridge {
     private static volatile int gameRequests;
     private static volatile String lastGameRemote = "";
     private static volatile long startedMs;
+    static final long BOOT = System.currentTimeMillis();   // run id: lets the game tell a restart from a stale answer
+    private static volatile long evAt = System.currentTimeMillis();   // wall time of the last media event we acted on
 
     private Bridge() {}
 
@@ -160,6 +162,8 @@ final class Bridge {
         l.add(line(ago >= 0 && ago < 15, "Minecraft Connection", ago < 0 ? "no request from the game yet" : gameRequests + " requests, last " + ago + " s ago from " + lastGameRemote));
         boolean acc = notificationAccess();
         l.add(line(acc, "Notification Access", acc ? "granted" : "NOT granted: Settings > Notification access > TuneFlow Companion"));
+        boolean bo = batteryOptimized();
+        l.add(line(!bo, "Battery optimization", bo ? "ON for this app: Android may freeze it in the background (Settings > Battery > TuneFlow Companion > Unrestricted)" : "not restricted"));
         Pick p = pick();
         l.add(line(p.controller != null, "MediaSession", p.controller != null ? "active: " + p.controller.getPackageName() + " (" + p.sessions + " session(s))"
             : p.reason.equals("no_media_session") ? "none yet - the server is fine, start playing in Spotify" : p.reason));
@@ -186,7 +190,7 @@ final class Bridge {
         @Override public byte[] art(String key) { return artFor(key); }
         @Override public byte[] cover(String key) { return coverFor(key); }
         @Override public boolean control(String action) { return Bridge.control(action); }
-        @Override public String pingJson() { return "{\"ok\":true,\"app\":\"TuneFlow Companion\",\"port\":" + PORT + ",\"proto\":2,\"seq\":" + HUB.seq() + "}"; }
+        @Override public String pingJson() { return "{\"ok\":true,\"app\":\"TuneFlow Companion\",\"port\":" + PORT + ",\"proto\":2,\"boot\":" + BOOT + ",\"batteryOptimized\":" + batteryOptimized() + ",\"seq\":" + HUB.seq() + "}"; }
         @Override public void onRequest(String remote, boolean self) {
             if (!self) { lastGameRequestMs = System.currentTimeMillis(); gameRequests++; lastGameRemote = remote; }
         }
@@ -251,11 +255,12 @@ final class Bridge {
 
         String json(long seq) {
             if (!connected) {
-                return "{\"connected\":false,\"seq\":" + seq + ",\"reason\":" + q(reason) + ",\"notificationAccess\":" + notif + ",\"sessions\":" + sessions + "}";
+                return "{\"connected\":false,\"seq\":" + seq + ",\"boot\":" + BOOT + ",\"evAt\":" + evAt + ",\"sentAt\":" + System.currentTimeMillis() + ",\"reason\":" + q(reason) + ",\"notificationAccess\":" + notif + ",\"sessions\":" + sessions + "}";
             }
             boolean hasArt = key.equals(lastArtKey) && lastArt.length > 0;
             StringBuilder sb = new StringBuilder(256);
-            sb.append("{\"connected\":true,\"seq\":").append(seq).append(",\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
+            sb.append("{\"connected\":true,\"seq\":").append(seq).append(",\"boot\":").append(BOOT).append(",\"evAt\":").append(evAt)
+                .append(",\"sentAt\":").append(System.currentTimeMillis()).append(",\"speed\":").append(ticking ? speed : 1f).append(",\"title\":").append(q(title)).append(",\"artist\":").append(q(artist))
                 .append(",\"album\":").append(q(album)).append(",\"packageName\":").append(q(pkg))
                 .append(",\"sessions\":").append(sessions).append(",\"state\":").append(q(playing ? "playing" : "paused"))
                 .append(",\"positionMs\":").append(position()).append(",\"durationMs\":").append(durMs);
@@ -324,6 +329,8 @@ final class Bridge {
         Live n;
         if (c == null) {
             n = noSession(watched.isEmpty() ? "no_media_session" : "session_without_metadata", watched.size());
+        } else if (isStopped(c)) {
+            n = noSession("stopped", watched.size());     // stopped/none: never keep showing the previous song
         } else {
             MediaMetadata md = c.getMetadata();
             PlaybackState ps = c.getPlaybackState();
@@ -350,6 +357,20 @@ final class Bridge {
         publish(n);
     }
 
+    private static boolean isStopped(MediaController c) {
+        PlaybackState ps = c.getPlaybackState();
+        if (ps == null) return false;
+        int st = ps.getState();
+        return st == PlaybackState.STATE_STOPPED || st == PlaybackState.STATE_NONE;
+    }
+
+    static boolean batteryOptimized() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            return pm != null && !pm.isIgnoringBatteryOptimizations(app.getPackageName());
+        } catch (Exception e) { return false; }
+    }
+
     private static void publish(Live n) {
         Live o = live;
         boolean changed = o.connected != n.connected || o.playing != n.playing || o.durMs != n.durMs || o.sessions != n.sessions
@@ -357,17 +378,25 @@ final class Bridge {
             || (n.connected && o.connected && Math.abs(n.position() - o.position()) > 1200)   // a seek
             || (n.connected && !java.util.Objects.equals(n.title, o.title));
         live = n;
-        if (changed) HUB.bump();
+        if (changed) { evAt = System.currentTimeMillis(); HUB.bump(); }
     }
 
     static String snapshotJson() { return live.json(HUB.seq()); }
 
     /** Art is decoded in the background (a remote cover may take seconds) so /now-playing always answers instantly. */
     private static boolean loadArt(final String key, final MediaMetadata md) {
-        if (key.equals(lastArtKey)) return lastArt.length > 0;
-        lastArtKey = key;
-        lastArt = new byte[0];
-        lastCover = new byte[0];
+        if (key.equals(lastArtKey)) {
+            if (lastArt.length > 0 || artInFlight || artTries >= 4) return lastArt.length > 0;
+            // same song but the cover was missing last time (Spotify often adds it in a later metadata update): try again
+            if (!hasArtSource(md)) return false;
+        } else {
+            lastArtKey = key;
+            lastArt = new byte[0];
+            lastCover = new byte[0];
+            artTries = 0;
+        }
+        artTries++;
+        artInFlight = true;
         POOL.execute(() -> {
             byte[] png = new byte[0], cover = new byte[0];
             try {
@@ -382,8 +411,19 @@ final class Bridge {
                 if (bmp != null) { png = toPng(bmp); cover = toCover(bmp); }
             } catch (Exception ignored) { }
             if (key.equals(lastArtKey)) { lastCover = cover; lastArt = png; if (png.length > 0) HUB.bump(); }
+            artInFlight = false;
         });
         return false;
+    }
+
+    private static volatile boolean artInFlight;
+    private static int artTries;
+
+    private static boolean hasArtSource(MediaMetadata md) {
+        return md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null || md.getBitmap(MediaMetadata.METADATA_KEY_ART) != null
+            || md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON) != null
+            || first(md.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI), md.getString(MediaMetadata.METADATA_KEY_ART_URI),
+                md.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)) != null;
     }
 
     private static Bitmap fromUri(Uri uri) {

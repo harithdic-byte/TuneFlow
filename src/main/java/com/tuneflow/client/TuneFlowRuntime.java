@@ -36,6 +36,14 @@ public final class TuneFlowRuntime {
     public static final SkyModel SKY = new SkyModel();
     public static final SkyOverlay SKY_OVERLAY = new SkyOverlay();
     public static final PerfGovernor PERF = new PerfGovernor();
+    public static final com.tuneflow.core.media.LinkMonitor LINK = com.tuneflow.client.net.LinkHub.LINK;
+    public static final com.tuneflow.core.media.LatencyTracker LATENCY = com.tuneflow.client.net.LinkHub.LATENCY;
+    /** Lyrics settings: their own file, their own lifecycle. */
+    public static volatile com.tuneflow.core.lyrics.LyricsConfig lyrics = new com.tuneflow.core.lyrics.LyricsConfig();
+    private static Path lyricsFile;
+    private static volatile boolean lyricsDirty;
+    private static long lastLyricsSave;
+    private static volatile boolean lyricsManualShow;
 
     private static final PlaybackClock CLOCK = new PlaybackClock();
     private static TrackSnapshot lastSnap;
@@ -58,6 +66,9 @@ public final class TuneFlowRuntime {
     public static void init(Path configDir) {
         configFile = configDir.resolve("tuneflow.properties");
         settings = TuneFlowSettings.load(configFile);
+        lyricsFile = configDir.resolve("tuneflow-lyrics.properties");
+        lyrics = loadLyrics(settings);
+        LyricsService.init(configDir, lyrics);
         SpotifyService.init(configDir);
         poller = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "TuneFlow-Poller");
@@ -67,7 +78,42 @@ public final class TuneFlowRuntime {
         poller.schedule(TuneFlowRuntime::poll, 0, TimeUnit.MILLISECONDS);
     }
 
+    /** Loads the lyrics file; on first run it is seeded from the 0.8.0 lyric fields of the main settings (migration). */
+    static com.tuneflow.core.lyrics.LyricsConfig loadLyrics(TuneFlowSettings s) {
+        com.tuneflow.core.lyrics.LyricsConfig c;
+        if (com.tuneflow.core.lyrics.LyricsConfig.exists(lyricsFile)) {
+            c = com.tuneflow.core.lyrics.LyricsConfig.load(lyricsFile);
+            if (!c.loadNote.isEmpty()) LOG.warn("TuneFlow: {}", c.loadNote);
+        } else {
+            c = new com.tuneflow.core.lyrics.LyricsConfig();
+            c.enabled = s.lyricsHud; c.place = com.tuneflow.core.lyrics.LyricsConfig.Place.CUSTOM; c.x = s.lyricsX; c.y = s.lyricsY;
+            c.size = s.lyricsScale; c.opacity = s.lyricsOpacity; c.bgEnabled = s.lyricsBackdrop; c.nextLines = s.lyricsNext ? 1 : 0;
+            c.prevLines = s.lyricsNext ? 1 : 0; c.syncMs = -s.lyricOffsetMs;
+            c.normalize();
+        }
+        return c;
+    }
+
+    public static void markLyricsDirty() { lyricsDirty = true; }
+    public static boolean toggleLyricsManual() { return lyricsManualShow = !lyricsManualShow; }
+
+    private static void autosaveLyrics() {
+        if (!lyricsDirty || lyricsFile == null) return;
+        long now = System.nanoTime();
+        if (now - lastLyricsSave < 1_500_000_000L) return;
+        saveLyricsNow();
+    }
+
+    public static void saveLyricsNow() {
+        if (lyricsFile == null) return;
+        lastLyricsSave = System.nanoTime();
+        lyricsDirty = false;
+        try { lyrics.normalize(); lyrics.save(lyricsFile); }
+        catch (Throwable e) { LOG.warn("Could not save lyrics settings: {}", e.toString()); }
+    }
+
     private static volatile boolean fromBridge = true;
+    private static long lastSeqSeen = -1, lastShownSeq = -1;
 
     private static final com.tuneflow.core.media.PollPlanner PLANNER = new com.tuneflow.core.media.PollPlanner();
     private static volatile boolean bridgeHadTrack;
@@ -79,8 +125,18 @@ public final class TuneFlowRuntime {
             // The Spotify Web API (optional) is only a fallback: for free accounts it often answers "204 nothing playing"
             // while a song is audibly playing, which used to hide the companion's data.
             boolean webFallback = settings.spotifyEnabled && SpotifyService.loggedIn() && !bridgeHadTrack;
-            TrackSnapshot t = BridgeApi.readNowPlaying(PLANNER.waitMs(BridgeApi.pushCapable(), webFallback));
-            delay = PLANNER.delayAfter(BridgeApi.lastRequestOk(), BridgeApi.pushCapable(), settings.pollIntervalMs);
+            TrackSnapshot raw = BridgeApi.readNowPlaying(PLANNER.waitMs(BridgeApi.pushCapable(), webFallback));
+            boolean ok = BridgeApi.lastRequestOk();
+            long nowMs = System.currentTimeMillis();
+            // A failed request must not erase the song at once: the monitor holds the last good one for a grace period
+            // and reports RECONNECTING; only a real outage shows "disconnected".
+            TrackSnapshot t = ok ? LINK.onAnswer(raw, nowMs) : LINK.onFailure(BridgeApi.lastFailKind(), BridgeApi.lastError(), nowMs);
+            if (ok && raw.seq > 0 && raw.seq != lastSeqSeen && raw.evAt > 0 && raw.sentAt > 0) {
+                LATENCY.record("apk: event->send", raw.sentAt - raw.evAt);
+                LATENCY.record("link: send->game", raw.recvAt - raw.sentAt);
+            }
+            if (ok) lastSeqSeen = raw.seq;
+            delay = PLANNER.delayAfter(ok, BridgeApi.pushCapable(), settings.pollIntervalMs);
             fromBridge = t.hasTrack();
             bridgeHadTrack = t.hasTrack();
             if (!t.hasTrack() && settings.spotifyEnabled && SpotifyService.loggedIn()) {
@@ -115,6 +171,7 @@ public final class TuneFlowRuntime {
     }
 
     public static void saveNow() {
+        saveLyricsNow();
         if (configFile == null) return;
         lastSaveNanos = System.nanoTime();
         dirty = false;
@@ -157,13 +214,22 @@ public final class TuneFlowRuntime {
         if (mc.currentScreen instanceof SettingsScreen) return; // the settings screen draws its own live preview
 
         TrackSnapshot t = TRACK.get();
-        if (t != lastSnap) { CLOCK.update(t, now); lastSnap = t; }
+        if (t != lastSnap) {
+            CLOCK.update(t, now); lastSnap = t;
+            if (t.seq > 0 && t.seq != lastShownSeq && t.recvAt > 0) {   // first frame that can show this update
+                lastShownSeq = t.seq;
+                LATENCY.record("game: receive->screen", System.currentTimeMillis() - t.recvAt);
+                if (t.evAt > 0) LATENCY.record("TOTAL: event->screen", System.currentTimeMillis() - t.evAt);
+            }
+        }
         TuneFlowSettings s = settings;
         PerfGovernor.Level perf = PERF.level(s.perfMode);
         Lyrics lyrics = LyricsService.current();
         int sw = ctx.getScaledWindowWidth(), sh = ctx.getScaledWindowHeight();
         long pos = CLOCK.positionMs(now);
-        long lyricPos = pos - s.lyricOffsetMs;
+        var lc = TuneFlowRuntime.lyrics;
+        s.lyricsHud = lc.enabled;   // keeps the song card's own lyric rows in step with the standalone HUD
+        long lyricPos = pos + lc.syncMs;
 
         LIVE.tick(dt, t, !lyrics.isEmpty(), s, perf, false);
 
@@ -192,8 +258,12 @@ public final class TuneFlowRuntime {
             WorldFx.INSTANCE.render(ctx, sw, sh, clockSec, dt, s, perf); // kill effects + in-world cosmetics
         }
 
-        LYRICS_HUD.draw(ctx, sw, sh, t.hasTrack() ? t.key() : "", LyricsService.state(), lyricPos, s, LIVE.accent(), dt);
+        boolean lyricsVisible = lc.enabled && (lc.autoShow || lyricsManualShow) && (t.hasTrack() || !lc.hideWhenNoTrack)
+            && (t.isPlaying() || lc.showWhenPaused);
+        LyricsService.noteShown();
+        if (lyricsVisible) LYRICS_HUD.draw(ctx, sw, sh, t.hasTrack() ? t.key() : "", LyricsService.state(), lyricPos, lc, s, LIVE.accent(), dt);
         LIVE.draw(ctx, sw, sh, pos, CLOCK.durationMs(), lyrics, LyricsService.status(), s, perf);
         autosave();
+        autosaveLyrics();
     }
 }

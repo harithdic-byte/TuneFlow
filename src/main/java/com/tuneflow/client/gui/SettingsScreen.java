@@ -43,12 +43,12 @@ import java.util.function.Supplier;
  * slider can be judged immediately, even with no phone connected.
  */
 public final class SettingsScreen extends Screen {
-    private static final int PW = 440, PH = 262, HEADER = 28, SIDE = 96, ROW_GAP = 3;
+    private static final int PW = 440, PH = 262, HEADER = 28, SIDE = 96, ROW_GAP = 3, TAB_PITCH = 18, TAB_H = 17, PV_H = 100;
     private static final int GLFW_KEY_K = 75;
 
     private enum Tab {
-        HUD("HUD"), ANIMATION("Animation"), SKY("Sky"), KILL_FX("Kill FX"), COSMETICS("Cosmetics"), SPOTIFY("Spotify"),
-        COLORS("Colors"), PERFORMANCE("Performance"), PLAYER("Player");
+        HUD("Music Display"), ANIMATION("Animation"), SKY("Sky"), KILL_FX("Kill FX"), COSMETICS("Cosmetics"), SPOTIFY("Spotify"),
+        LYRICS("Lyrics"), SYNC("Sync"), COLORS("Colors"), PERFORMANCE("Performance"), PLAYER("Advanced");
         final String label;
         Tab(String l) { label = l; }
     }
@@ -167,8 +167,10 @@ public final class SettingsScreen extends Screen {
         // header
         Ui.text(c, "TUNEFLOW", 12, 10, Argb.mulAlpha(0xFFFFFFFF, oe), true);
         c.fill(12, 21, 12 + Ui.textWidth("TUNEFLOW"), 22, Argb.mulAlpha(acc, oe));
-        boolean on = TuneFlowRuntime.TRACK.get().connected;
-        String status = on ? "Music connected" : Ui.fit("Waiting: " + BridgeApi.status(), 210);
+        var link = TuneFlowRuntime.LINK;
+        boolean on = link.link() == com.tuneflow.core.media.LinkState.CONNECTED;
+        String status = on ? "Companion connected - " + link.play().name().toLowerCase()
+            : Ui.fit(link.link().name().toLowerCase().replace('_', ' ') + ": " + BridgeApi.status(), 210);
         int dot = on ? 0xFF71E6A1 : 0xFF7F8FA0;
         Ui.textRight(c, status, PW - 30, 10, Argb.mulAlpha(0xFFB8C6D3, oe), false);
         int sx = PW - 30 - Ui.textWidth(status) - 9;
@@ -179,20 +181,22 @@ public final class SettingsScreen extends Screen {
 
         // sidebar tabs
         Tab[] tabs = Tab.values();
-        pill.target = tab.ordinal() * 21f;
+        pill.target = tab.ordinal() * (float) TAB_PITCH;
         int py = HEADER + 10 + Math.round(pill.value);
-        Ui.roundRect(c, 6, py, SIDE - 12, 19, 4, Argb.mulAlpha(acc, 0.20f * oe));
-        c.fill(6, py + 3, 8, py + 16, Argb.mulAlpha(acc, oe));
+        Ui.roundRect(c, 6, py, SIDE - 12, TAB_H, 4, Argb.mulAlpha(acc, 0.20f * oe));
+        c.fill(6, py + 3, 8, py + TAB_H - 3, Argb.mulAlpha(acc, oe));
         for (Tab t : tabs) {
-            int ty = HEADER + 10 + t.ordinal() * 21;
-            boolean hot = inside(lx, ly, 6, ty, SIDE - 12, 19);
+            int ty = HEADER + 10 + t.ordinal() * TAB_PITCH;
+            boolean hot = inside(lx, ly, 6, ty, SIDE - 12, TAB_H);
             int col = t == tab ? 0xFFFFFFFF : (hot ? 0xFFDCE6EE : 0xFF8FA0B0);
-            Ui.text(c, t.label, 16, ty + 5, Argb.mulAlpha(col, oe), t == tab);
+            Ui.text(c, t.label, 16, ty + 4, Argb.mulAlpha(col, oe), t == tab);
         }
-        Ui.text(c, "K / /tuneflow", 10, PH - 14, Argb.mulAlpha(0xFF5C6B7A, oe), false);
+        Ui.text(c, "K / /tuneflow", 10, PH - 12, Argb.mulAlpha(0xFF5C6B7A, oe), false);
 
         // content viewport
-        final int vx = SIDE + 8, vy = HEADER + 4, vw = PW - SIDE - 16, vh = PH - HEADER - 10;
+        final int pv = pinned() ? PV_H + 4 : 0;
+        final int vx = SIDE + 8, vy = HEADER + 4 + pv, vw = PW - SIDE - 16, vh = PH - HEADER - 10 - pv;
+        if (pv > 0) drawLyricsPreview(c, vx, HEADER + 4, vw, PV_H, oe, dt);
         float total = 0;
         for (Row r : rows) total += r.h + ROW_GAP;
         float maxScroll = Math.max(0f, total - vh);
@@ -235,12 +239,13 @@ public final class SettingsScreen extends Screen {
         if (lx < 0 || ly < 0 || lx > PW || ly > PH) { close(); return true; }
         if (inside(lx, ly, PW - 22, 5, 16, 16)) { close(); return true; }
         for (Tab t : Tab.values()) {
-            if (inside(lx, ly, 6, HEADER + 10 + t.ordinal() * 21, SIDE - 12, 19)) {
+            if (inside(lx, ly, 6, HEADER + 10 + t.ordinal() * TAB_PITCH, SIDE - 12, TAB_H)) {
                 if (t != tab) { tab = t; rows = buildRows(t); scroll = 0; scrollTarget = 0; tabFade = 0f; }
                 return true;
             }
         }
-        final int vx = SIDE + 8, vy = HEADER + 4, vw = PW - SIDE - 16, vh = PH - HEADER - 10;
+        final int pv = pinned() ? PV_H + 4 : 0;
+        final int vx = SIDE + 8, vy = HEADER + 4 + pv, vw = PW - SIDE - 16, vh = PH - HEADER - 10 - pv;
         if (ly >= vy && ly <= vy + vh) {
             float yy = vy - scroll;
             for (Row r : rows) {
@@ -287,7 +292,9 @@ public final class SettingsScreen extends Screen {
 
     private void changed() {
         s.normalize();
+        TuneFlowRuntime.lyrics.normalize();
         TuneFlowRuntime.markDirty();
+        TuneFlowRuntime.markLyricsDirty();
     }
 
     // ------------------------------------------------------------------ demo data
@@ -331,13 +338,7 @@ public final class SettingsScreen extends Screen {
                 r.add(toggle("Album cover", () -> s.showCover, v -> s.showCover = v));
                 r.add(toggle("Progress bar", () -> s.showProgress, v -> s.showProgress = v));
                 r.add(toggle("Equalizer bars", () -> s.showEqualizer, v -> s.showEqualizer = v));
-                r.add(toggle("Lyrics HUD (on screen)", () -> s.lyricsHud, v -> s.lyricsHud = v));
-                r.add(slider("Lyrics position X", 0f, 1f, 0.01f, () -> s.lyricsX, v -> s.lyricsX = v, v -> Math.round(v * 100) + "%"));
-                r.add(slider("Lyrics position Y", 0.05f, 0.98f, 0.01f, () -> s.lyricsY, v -> s.lyricsY = v, v -> Math.round(v * 100) + "%"));
-                r.add(slider("Lyrics size", 0.7f, 3f, 0.05f, () -> s.lyricsScale, v -> s.lyricsScale = v, v -> Math.round(v * 100) + "%"));
-                r.add(slider("Lyrics opacity", 0.2f, 1f, 0.05f, () -> s.lyricsOpacity, v -> s.lyricsOpacity = v, v -> Math.round(v * 100) + "%"));
-                r.add(toggle("Lyrics: previous / next lines", () -> s.lyricsNext, v -> s.lyricsNext = v));
-                r.add(toggle("Lyrics: dark backdrop", () -> s.lyricsBackdrop, v -> s.lyricsBackdrop = v));
+                r.add(info("Lyrics HUD", () -> "see the Lyrics tab"));
                 r.add(toggle("Lyrics inside song card (when HUD off)", () -> s.showLyrics, v -> s.showLyrics = v));
                 r.add(slider("Lyric lines", 1, 3, 1, () -> (float) s.lyricRows, v -> s.lyricRows = Math.round(v), v -> Integer.toString(Math.round(v))));
                 r.add(toggle("Glow", () -> s.glow, v -> s.glow = v));
@@ -404,6 +405,14 @@ public final class SettingsScreen extends Screen {
                 r.add(info("Visible", () -> "head/back/face: third person (F5); pet: always"));
             }
             case SPOTIFY -> {
+                r.add(header("Connection (Android companion)"));
+                r.add(info("Link", () -> TuneFlowRuntime.LINK.link().name().toLowerCase().replace('_', ' ')));
+                r.add(info("Playback", () -> TuneFlowRuntime.LINK.play().name().toLowerCase()));
+                r.add(info("Detail", () -> Ui.fit(BridgeApi.status(), 175)));
+                r.add(info("Requests ok / failed", () -> TuneFlowRuntime.LINK.okCount() + " / " + TuneFlowRuntime.LINK.failCount()));
+                r.add(info("Reconnects / outages", () -> TuneFlowRuntime.LINK.reconnects() + " / " + TuneFlowRuntime.LINK.outages()));
+                r.add(info("Last error", () -> { String e = TuneFlowRuntime.LINK.lastError(); return e.isEmpty() ? "-" : Ui.fit(e, 175); }));
+                r.add(header("Web API (optional, Premium controls)"));
                 r.add(info("Default source", () -> "Android companion (free accounts OK)"));
                 r.add(toggle("Spotify Web API (optional)", () -> s.spotifyEnabled, v -> s.spotifyEnabled = v));
                 r.add(info("Status", () -> SpotifyService.status().name().toLowerCase().replace('_', ' ')));
@@ -433,7 +442,10 @@ public final class SettingsScreen extends Screen {
                 r.add(button("Reset all settings", () -> { s.resetToDefaults(); rows = buildRows(tab); }));
             }
             case PLAYER -> {
+                r.add(header("Diagnostics"));
                 r.add(info("Companion", () -> Ui.fit(BridgeApi.status(), 175)));
+                r.add(info("Link summary", () -> Ui.fit(TuneFlowRuntime.LINK.summary(System.currentTimeMillis()), 175)));
+                r.add(info("Protocol", () -> BridgeApi.pushCapable() ? "push (long-poll), seq " + BridgeApi.lastSeq() : "polling (old companion)"));
                 r.add(info("Now playing", () -> {
                     TrackSnapshot x = TuneFlowRuntime.TRACK.get();
                     return x.hasTrack() ? Ui.fit(x.displayTitle() + " - " + x.displayArtist(), 150) : "-";
@@ -443,14 +455,200 @@ public final class SettingsScreen extends Screen {
                     String why = ls.reason() == null || ls.reason().isEmpty() ? "" : " (" + ls.reason() + ")";
                     return Ui.fit(ls.status().name().toLowerCase() + why, 175);
                 }));
-                r.add(slider("Lyrics timing", -2000, 2000, 50, () -> (float) s.lyricOffsetMs, v -> s.lyricOffsetMs = Math.round(v), v -> (v > 0 ? "+" : "") + Math.round(v) + " ms"));
+                r.add(info("Stale answers dropped", () -> Long.toString(TuneFlowRuntime.LINK.staleDropped())));
+                r.add(header("Latency (this session)"));
+                for (String m : new String[] { "apk: event->send", "link: send->game", "game: receive->screen", "TOTAL: event->screen", "lyrics: network fetch", "lyrics: ready->screen" }) {
+                    final String mm = m;
+                    r.add(info(m, () -> { var st = TuneFlowRuntime.LATENCY.stats(mm); return st.count() == 0 ? "no samples yet" : "mean " + Math.round(st.mean()) + " / p95 " + st.p95() + " ms (n=" + st.count() + ")"; }));
+                }
+                r.add(header("Cache"));
+                r.add(toggle("Lyrics disk cache", () -> TuneFlowRuntime.lyrics.cacheOnDisk, v -> TuneFlowRuntime.lyrics.cacheOnDisk = v));
+                r.add(button("Clear lyrics cache", () -> LyricsService.clearCache()));
                 r.add(new ButtonsRow(new String[] { "Prev", "Play / Pause", "Next" },
                     new Runnable[] { () -> TuneFlowRuntime.control("previous"), () -> TuneFlowRuntime.control("play_pause"), () -> TuneFlowRuntime.control("next") }));
             }
+            case LYRICS -> lyricsRows(r);
+            case SYNC -> syncRows(r);
         }
         return r;
     }
 
+
+    // ------------------------------------------------------------------ Lyrics panel
+
+    private boolean pinned() { return tab == Tab.LYRICS || tab == Tab.SYNC; }
+
+    private final com.tuneflow.client.hud.LyricsHud lyricsPreviewHud = new com.tuneflow.client.hud.LyricsHud();
+    private LyricsService.State demoState;
+
+    /** Pinned live preview: the REAL LyricsHud drawn on a miniature 320x180 screen (same proportions as the game), with a hotbar stand-in. */
+    private void drawLyricsPreview(DrawContext c, int x, int y, int w, int h, float oe, float dt) {
+        var cfg = TuneFlowRuntime.lyrics;
+        if (demoState == null) demoState = new LyricsService.State("demo", LyricsService.Status.READY, demoLyrics, java.util.List.of(), "", "demo");
+        final int vsw = 320, vsh = 180;
+        final float f = h / (float) vsh;
+        final int bw = Math.round(vsw * f);
+        Ui.roundRect(c, x, y, w, h, 4, Argb.mulAlpha(0xFF070B11, oe));
+        int bx = x + 4, by = y;
+        c.enableScissor(bx, by, bx + bw, by + h);
+        Ui.vGradient(c, bx, by, bx + bw, by + h, Argb.mulAlpha(0xFF1B2A44, oe), Argb.mulAlpha(0xFF3B4A3A, oe));
+        var m = c.getMatrices();
+        m.pushMatrix();
+        m.translate(bx, by);
+        m.scale(f, f);
+        c.fill(vsw / 2 - 91, vsh - 22, vsw / 2 + 91, vsh - 1, Argb.mulAlpha(0xFF101010, 0.75f * oe));    // hotbar stand-in
+        c.fill(vsw / 2 - 91, vsh - 32, vsw / 2 - 10, vsh - 28, Argb.mulAlpha(0xFFB03030, 0.7f * oe));    // health bar stand-in
+        long pos = (System.nanoTime() - demoStart) / 1_000_000L + 3000 + cfg.syncMs;
+        try {
+            lyricsPreviewHud.draw(c, vsw, vsh, "demo", demoState, Math.floorMod(pos, 200_000L), cfg, s, accent(), dt);
+        } finally {
+            m.popMatrix();
+            c.disableScissor();
+        }
+        int tx = bx + bw + 8;
+        Ui.text(c, "LIVE PREVIEW", tx, y + 6, Argb.mulAlpha(accent(), oe), true);
+        Ui.text(c, "same renderer as the game", tx, y + 18, Argb.mulAlpha(0xFF8FA0B0, oe), false);
+        Ui.text(c, "Sync: " + (cfg.syncMs > 0 ? "+" : "") + cfg.syncMs + " ms", tx, y + 34, Argb.mulAlpha(0xFFE4EDF4, oe), false);
+        var st = LyricsService.state();
+        Ui.text(c, "Now: " + Ui.fit(st.status().name().toLowerCase(), 110), tx, y + 46, Argb.mulAlpha(0xFFB8C6D3, oe), false);
+        Ui.text(c, "Drag the sliders below", tx, y + 66, Argb.mulAlpha(0xFF6B7B8C, oe), false);
+    }
+
+    private Row header(String text) { return new HeaderRow(text); }
+
+    private Row color(String label, java.util.function.IntSupplier get, java.util.function.IntConsumer set) { return new ColorRow(label, get, set); }
+
+    private void lyricsRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Lyrics HUD"));
+        r.add(toggle("Enable lyrics", () -> L.enabled, v -> L.enabled = v));
+        r.add(toggle("Show current line", () -> L.showCurrent, v -> L.showCurrent = v));
+        r.add(toggle("Auto show when music starts", () -> L.autoShow, v -> L.autoShow = v));
+        r.add(toggle("Hide when music stops / no track", () -> L.hideWhenNoTrack, v -> L.hideWhenNoTrack = v));
+        r.add(toggle("Show while paused", () -> L.showWhenPaused, v -> L.showWhenPaused = v));
+        r.add(toggle("Show status messages", () -> L.showStatus, v -> L.showStatus = v));
+        r.add(toggle("Show unsynced lyrics (as text)", () -> L.allowPlain, v -> L.allowPlain = v));
+        r.add(button("Show / hide now (manual)", () -> TuneFlowRuntime.toggleLyricsManual()));
+        r.add(header("Position"));
+        r.add(choice("Place", com.tuneflow.core.lyrics.LyricsConfig.Place.values(), () -> L.place, v -> L.place = v));
+        r.add(slider("Horizontal (custom)", 0f, 1f, 0.01f, () -> L.x, v -> { L.x = v; L.place = com.tuneflow.core.lyrics.LyricsConfig.Place.CUSTOM; }, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Vertical (custom)", 0.04f, 0.98f, 0.01f, () -> L.y, v -> { L.y = v; L.place = com.tuneflow.core.lyrics.LyricsConfig.Place.CUSTOM; }, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Distance from bottom", 40, 200, 2, () -> (float) L.bottomMargin, v -> { L.bottomMargin = Math.round(v); L.place = com.tuneflow.core.lyrics.LyricsConfig.Place.BOTTOM; }, v -> Math.round(v) + " px"));
+        r.add(slider("Text width", 0.25f, 0.95f, 0.01f, () -> L.width, v -> L.width = v, v -> Math.round(v * 100) + "%"));
+        r.add(choice("Alignment", com.tuneflow.core.lyrics.LyricsConfig.Align.values(), () -> L.align, v -> L.align = v));
+        r.add(header("Size"));
+        r.add(slider("Overall size", 0.6f, 3f, 0.05f, () -> L.size, v -> L.size = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Current line", 0.6f, 2f, 0.05f, () -> L.currentSize, v -> L.currentSize = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Previous lines", 0.4f, 1.6f, 0.05f, () -> L.prevSize, v -> L.prevSize = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Next lines", 0.4f, 1.6f, 0.05f, () -> L.nextSize, v -> L.nextSize = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Line spacing", 0.6f, 2f, 0.05f, () -> L.lineSpacing, v -> L.lineSpacing = v, v -> String.format("%.2fx", v)));
+        r.add(new ButtonsRow(new String[] { "Reset position", "Reset size" }, new Runnable[] { () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.POSITION), () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.SIZE) }));
+        r.add(header("Lines"));
+        r.add(slider("Previous lines", 0, 3, 1, () -> (float) L.prevLines, v -> L.prevLines = Math.round(v), v -> Integer.toString(Math.round(v))));
+        r.add(slider("Next lines", 0, 3, 1, () -> (float) L.nextLines, v -> L.nextLines = Math.round(v), v -> Integer.toString(Math.round(v))));
+        r.add(slider("Fade of previous", 0f, 1f, 0.05f, () -> L.prevFade, v -> L.prevFade = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Fade of next", 0f, 1f, 0.05f, () -> L.nextFade, v -> L.nextFade = v, v -> Math.round(v * 100) + "%"));
+        r.add(header("Colours"));
+        r.add(color("Current line", () -> L.currentColor, v -> L.currentColor = v));
+        r.add(color("Previous lines", () -> L.prevColor, v -> L.prevColor = v));
+        r.add(color("Next lines", () -> L.nextColor, v -> L.nextColor = v));
+        r.add(color("Highlight effect", () -> L.highlightColor, v -> L.highlightColor = v));
+        r.add(color("Background", () -> L.bgColor, v -> L.bgColor = v));
+        r.add(color("Border", () -> L.borderColor, v -> L.borderColor = v));
+        r.add(color("Shadow", () -> L.shadowColor, v -> L.shadowColor = v));
+        r.add(slider("Overall opacity", 0.1f, 1f, 0.05f, () -> L.opacity, v -> L.opacity = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Current opacity", 0.1f, 1f, 0.05f, () -> L.currentOpacity, v -> L.currentOpacity = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Previous opacity", 0f, 1f, 0.05f, () -> L.prevOpacity, v -> L.prevOpacity = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Next opacity", 0f, 1f, 0.05f, () -> L.nextOpacity, v -> L.nextOpacity = v, v -> Math.round(v * 100) + "%"));
+        r.add(button("Reset colours", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.COLORS)));
+        r.add(header("Background"));
+        r.add(toggle("Enable background", () -> L.bgEnabled, v -> L.bgEnabled = v));
+        r.add(slider("Opacity", 0f, 1f, 0.05f, () -> L.bgOpacity, v -> L.bgOpacity = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Padding", 0, 24, 1, () -> (float) L.bgPadding, v -> L.bgPadding = Math.round(v), v -> Math.round(v) + " px"));
+        r.add(choice("Corner style", com.tuneflow.core.lyrics.LyricsConfig.Corner.values(), () -> L.bgCorner, v -> L.bgCorner = v));
+        r.add(slider("Width (0 = fit text)", 0f, 1f, 0.05f, () -> L.bgWidth, v -> L.bgWidth = v < 0.25f ? 0f : v, v -> v < 0.25f ? "fit" : Math.round(v * 100) + "%"));
+        r.add(slider("Extra height", 0, 40, 1, () -> (float) L.bgHeightExtra, v -> L.bgHeightExtra = Math.round(v), v -> Math.round(v) + " px"));
+        r.add(toggle("Border", () -> L.border, v -> L.border = v));
+        r.add(button("Reset background", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.BACKGROUND)));
+        r.add(header("Text"));
+        r.add(toggle("Bold current line", () -> L.boldCurrent, v -> L.boldCurrent = v));
+        r.add(toggle("Text shadow", () -> L.shadow, v -> L.shadow = v));
+        r.add(toggle("Text outline", () -> L.outline, v -> L.outline = v));
+        r.add(header("Animation"));
+        r.add(toggle("Animation", () -> L.animEnabled, v -> L.animEnabled = v));
+        r.add(choice("Style", com.tuneflow.core.lyrics.LyricsConfig.Anim.values(), () -> L.anim, v -> L.anim = v));
+        r.add(slider("Speed", 0.3f, 3f, 0.1f, () -> L.animSpeed, v -> L.animSpeed = v, v -> String.format("%.1fx", v)));
+        r.add(slider("Motion strength", 0f, 1.5f, 0.1f, () -> L.animStrength, v -> L.animStrength = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Highlight strength", 0f, 1.5f, 0.1f, () -> L.highlight, v -> L.highlight = v, v -> Math.round(v * 100) + "%"));
+        r.add(slider("Fade in", 0, 1500, 50, () -> (float) L.fadeInMs, v -> L.fadeInMs = Math.round(v), v -> Math.round(v) + " ms"));
+        r.add(slider("Fade out", 0, 1500, 50, () -> (float) L.fadeOutMs, v -> L.fadeOutMs = Math.round(v), v -> Math.round(v) + " ms"));
+        r.add(button("Reset animation", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.ANIMATION)));
+        r.add(header("Source"));
+        r.add(info("Provider", () -> "LRCLIB (online, free, no key)"));
+        r.add(info("Timing", () -> "per line (no word timing available)"));
+        r.add(info("Status", () -> { var ls = LyricsService.state(); return Ui.fit(ls.status().name().toLowerCase() + (ls.reason() == null || ls.reason().isEmpty() ? "" : " (" + ls.reason() + ")"), 175); }));
+        r.add(info("Matched", () -> { var ls = LyricsService.state(); return ls.matched() == null || ls.matched().isEmpty() ? "-" : Ui.fit(ls.matched(), 175); }));
+        r.add(toggle("Cache lyrics on disk", () -> L.cacheOnDisk, v -> L.cacheOnDisk = v));
+        r.add(header("Reset"));
+        r.add(button("Reset ALL lyrics settings", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.ALL)));
+        r.add(info("Note", () -> "only touches Lyrics, nothing else"));
+    }
+
+    private void syncRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Lyrics sync offset"));
+        r.add(slider("Offset", -5000, 5000, 10, () -> (float) L.syncMs, v -> L.syncMs = Math.round(v), v -> (v > 0 ? "+" : "") + Math.round(v) + " ms"));
+        r.add(new ButtonsRow(new String[] { "-100", "-10", "+10", "+100" },
+            new Runnable[] { () -> L.syncMs -= 100, () -> L.syncMs -= 10, () -> L.syncMs += 10, () -> L.syncMs += 100 }));
+        r.add(button("Reset offset to 0", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.SYNC)));
+        r.add(info("Meaning", () -> "+ = lyrics earlier, - = later"));
+        r.add(info("Does not affect", () -> "the Spotify connection"));
+        r.add(header("Playback clock"));
+        r.add(info("Source", () -> "companion position + local monotonic clock"));
+        r.add(info("Position", () -> { long p = TuneFlowRuntime.positionMs(); return (p / 60000) + ":" + String.format("%02d", (p / 1000) % 60) + "." + String.format("%03d", p % 1000); }));
+        r.add(info("State", () -> TuneFlowRuntime.LINK.play().name().toLowerCase()));
+        r.add(info("Re-calibrated by", () -> "every companion update (seek, pause, track)"));
+    }
+
+    private void resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group g) {
+        TuneFlowRuntime.lyrics.reset(g);
+        TuneFlowRuntime.markLyricsDirty();
+    }
+
+    private static final int[] PALETTE = { 0xFFFFFFFF, 0xFFFFC2DC, 0xFFFF5A7A, 0xFFFFA24A, 0xFFFFE066, 0xFF71E6A1, 0xFF4FD8E8, 0xFF6FA8FF, 0xFFB48CFF, 0xFFB4B8C4, 0xFF000000 };
+
+    private final class HeaderRow extends Row {
+        final String text;
+        HeaderRow(String t) { text = t; h = 15; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            Ui.text(c, text.toUpperCase(), x + 4, y + 4, Argb.mulAlpha(acc, a), true);
+            c.fill(x + 4, y + 13, x + w - 4, y + 14, Argb.mulAlpha(acc, 0.35f * a));
+        }
+    }
+
+    private final class ColorRow extends Row {
+        final String label; final java.util.function.IntSupplier get; final java.util.function.IntConsumer set;
+        ColorRow(String l, java.util.function.IntSupplier g, java.util.function.IntConsumer s2) { label = l; get = g; set = s2; }
+        int sx(int x, int w, int i) { return x + w - 8 - (PALETTE.length - i) * 13; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            label(c, label, x, y, a);
+            int cur = get.getAsInt() | 0xFF000000;
+            boolean found = false;
+            for (int i = 0; i < PALETTE.length; i++) {
+                int px = sx(x, w, i);
+                if (PALETTE[i] == cur) { found = true; Ui.roundRect(c, px - 1, y + 3, 13, 13, 3, Argb.mulAlpha(0xFFFFFFFF, a)); }
+                Ui.roundRect(c, px, y + 4, 11, 11, 2, Argb.mulAlpha(PALETTE[i], a));
+            }
+            if (!found) Ui.roundRect(c, sx(x, w, 0) - 16, y + 4, 11, 11, 2, Argb.mulAlpha(cur, a));
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            for (int i = 0; i < PALETTE.length; i++) {
+                int px = sx(x, w, i);
+                if (lx >= px - 1 && lx < px + 12) { set.accept(PALETTE[i]); return true; }
+            }
+            return false;
+        }
+    }
 
     private void rgb(List<Row> r, java.util.function.IntSupplier get, java.util.function.IntConsumer set) {
         String[] n = { "Red", "Green", "Blue" };

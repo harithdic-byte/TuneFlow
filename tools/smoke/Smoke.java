@@ -46,24 +46,34 @@ public class Smoke {
         new LyricsService.State("k4",LyricsService.Status.NONE,Lyrics.EMPTY,java.util.List.of(),"no matching song",""),
         new LyricsService.State("k5",LyricsService.Status.OFFLINE,Lyrics.EMPTY,java.util.List.of(),"x",""));
       int drawn=0; boolean staleShown=false;
-      for (float scale: new float[]{0.7f,1.3f,3f}) for (boolean nx: new boolean[]{true,false}) for (boolean bd: new boolean[]{true,false}) {
-        s.lyricsScale=scale; s.lyricsNext=nx; s.lyricsBackdrop=bd; s.normalize();
+      com.tuneflow.core.lyrics.LyricsConfig cfg=new com.tuneflow.core.lyrics.LyricsConfig();
+      var P=com.tuneflow.core.lyrics.LyricsConfig.Place.values(); var AN=com.tuneflow.core.lyrics.LyricsConfig.Anim.values(); var AL=com.tuneflow.core.lyrics.LyricsConfig.Align.values();
+      int combosL=0;
+      for (float scale: new float[]{0.6f,1.3f,3f}) for (int pl: new int[]{0,3}) for (int nl: new int[]{0,1,3}) for (var pp: P) for (var an: AN) for (var al: AL) {
+        cfg=new com.tuneflow.core.lyrics.LyricsConfig(); cfg.size=scale; cfg.prevLines=pl; cfg.nextLines=nl; cfg.place=pp; cfg.anim=an; cfg.align=al;
+        cfg.bgCorner=com.tuneflow.core.lyrics.LyricsConfig.Corner.values()[combosL%3]; cfg.outline=combosL%2==0; cfg.border=combosL%3==0; cfg.width=(combosL%2==0)?0.25f:0.95f; cfg.bgWidth=(combosL%4==0)?0.8f:0f; combosL++; cfg.normalize();
         LyricsHud h=new LyricsHud(); DrawContext c=new DrawContext();
-        for (var st: rs) for (int f=0; f<400; f++) {
+        for (var st: rs) for (int f=0; f<120; f++) {
           c.reset();
-          try { h.draw(c,854,480,st.key(),st,f*30L,s,0xFF9B7BFF,1f/60f); } catch(Throwable e){ check("lyrics hud no exception "+st.key()+": "+e,false); break; }
+          try { h.draw(c,854,480,st.key(),st,f*90L,cfg,s,0xFF9B7BFF,1f/60f); } catch(Throwable e){ check("lyrics hud no exception "+st.key()+": "+e,false); break; }
           if (c.fills>0||c.texts>0) drawn++;
           if (c.m.depth()!=0||c.scissor!=0) { check("lyrics hud balanced "+st.key()+" f"+f,false); break; }
+          if (c.texts>0 && (c.minX < -60 || c.maxX > 854+60 || c.maxY > 480+20 || c.minY < -20)) { check("lyrics on-screen "+pp+"/"+al+" "+c.minX+","+c.minY+","+c.maxX+","+c.maxY,false); break; }
         }
       }
+      System.out.println("lyrics hud combos="+combosL);
       check("lyrics hud drew text", drawn>0);
       // a previous song's lyrics must never be drawn for another track
+      cfg=new com.tuneflow.core.lyrics.LyricsConfig();
       LyricsHud h2=new LyricsHud(); DrawContext c2=new DrawContext();
-      for (int f=0; f<120; f++){ c2.reset(); h2.draw(c2,854,480,"OTHER-TRACK",rs.get(0),3000,s,0xFF9B7BFF,1f/60f); for(String d: c2.drawn) if(d.contains("Hello")||d.contains("Kenobi")) staleShown=true; }
+      for (int f=0; f<120; f++){ c2.reset(); h2.draw(c2,854,480,"OTHER-TRACK",rs.get(0),3000,cfg,s,0xFF9B7BFF,1f/60f); for(String d: c2.drawn) if(d.contains("Hello")||d.contains("Kenobi")) staleShown=true; }
       check("stale lyrics of another track are not shown", !staleShown);
-      LyricsHud h3=new LyricsHud(); DrawContext c3=new DrawContext(); s.lyricsHud=false;
-      for (int f=0; f<60; f++){ c3.reset(); h3.draw(c3,854,480,"k1",rs.get(0),3000,s,0xFF9B7BFF,1f/60f); }
+      LyricsHud h3=new LyricsHud(); DrawContext c3=new DrawContext(); cfg.enabled=false;
+      for (int f=0; f<60; f++){ c3.reset(); h3.draw(c3,854,480,"k1",rs.get(0),3000,cfg,s,0xFF9B7BFF,1f/60f); }
       check("lyrics hud off draws nothing", c3.texts==0 && c3.fills==0);
+      cfg.enabled=true; cfg.allowPlain=false; LyricsHud h4=new LyricsHud(); DrawContext c4=new DrawContext();
+      for (int f=0; f<60; f++){ c4.reset(); h4.draw(c4,854,480,"k3",rs.get(2),3000,cfg,s,0xFF9B7BFF,1f/60f); for(String d: c4.drawn) if(d.equals("one")) staleShown=true; }
+      check("unsynced lyrics hidden when disabled", !staleShown);
     }
     check("no text-alpha violations", DrawContext.violations.isEmpty()); if(!DrawContext.violations.isEmpty()) System.out.println(DrawContext.violations.get(0));
     System.out.println("HUD combos="+combos+" frames="+frames+" max fill calls/frame="+maxFills);

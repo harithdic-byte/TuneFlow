@@ -24,6 +24,16 @@ public final class TrackSnapshot {
     public int sessions;
     /** Change counter of the companion (protocol 2). 0 = old companion without push support. */
     public long seq;
+    /** Companion run id (protocol 2.1): a different value means the companion restarted and seq began again. */
+    public long boot;
+    /** Playback speed reported by the companion (1 = normal). 0/absent = 1. */
+    public float speed;
+    /** Wall-clock ms (epoch) when the companion saw the media event / when it sent this answer (same device clock). */
+    public long evAt, sentAt;
+    /** Wall-clock ms when the game received this answer (filled by the game, never serialized). */
+    public transient long recvAt;
+
+    public float playbackSpeed() { return speed > 0.05f && speed < 4f ? speed : 1f; }
 
     public String displayTitle() {
         return title == null || title.isBlank() ? "No track playing" : title;

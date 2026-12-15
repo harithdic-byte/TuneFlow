@@ -29,6 +29,7 @@ public final class CoreTests {
     public static void main(String[] args) throws Exception {
         render3dTests();
         lyricsPipelineTests();
+        linkAndLyricsConfigTests();
         sky3dTests();
         blackHoleTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
@@ -939,6 +940,127 @@ public final class CoreTests {
         t.connected = true; t.title = title; t.artist = "X"; t.album = "Y";
         t.state = playing ? "playing" : "paused"; t.positionMs = pos; t.durationMs = dur;
         return t;
+    }
+
+
+    // ------------------------------------------------------------------ 0.8.1: link state, latency, lyrics config/layout
+    static com.tuneflow.core.media.TrackSnapshot trk(String title, boolean playing, long seq, long boot) {
+        var t = new com.tuneflow.core.media.TrackSnapshot();
+        t.connected = true; t.title = title; t.artist = "A"; t.state = playing ? "playing" : "paused"; t.seq = seq; t.boot = boot; t.durationMs = 200000;
+        return t;
+    }
+
+    static void linkAndLyricsConfigTests() {
+        var LM = com.tuneflow.core.media.LinkMonitor.class;
+        var F = com.tuneflow.core.media.LinkMonitor.Fail.TIMEOUT;
+        var m = new com.tuneflow.core.media.LinkMonitor();
+        check("link starts CONNECTING", m.link() == com.tuneflow.core.media.LinkState.CONNECTING);
+        m.onFailure(com.tuneflow.core.media.LinkMonitor.Fail.REFUSED, "refused", 0);
+        check("one early failure still CONNECTING", m.link() == com.tuneflow.core.media.LinkState.CONNECTING);
+        m.onFailure(com.tuneflow.core.media.LinkMonitor.Fail.REFUSED, "refused", 100);
+        m.onFailure(com.tuneflow.core.media.LinkMonitor.Fail.REFUSED, "refused", 200);
+        check("3 failures before any success = DISCONNECTED", m.link() == com.tuneflow.core.media.LinkState.DISCONNECTED);
+        var a = m.onAnswer(trk("Song", true, 5, 77), 1000);
+        check("answer -> CONNECTED + PLAYING", m.link() == com.tuneflow.core.media.LinkState.CONNECTED && m.play() == com.tuneflow.core.media.PlayState.PLAYING && a.hasTrack());
+        // 5-second problem: a transient failure must keep the song and say RECONNECTING
+        var held = m.onFailure(F, "read timed out", 3000);
+        check("transient failure keeps the song", held.hasTrack() && "Song".equals(held.title));
+        check("transient failure = RECONNECTING, not DISCONNECTED", m.link() == com.tuneflow.core.media.LinkState.RECONNECTING);
+        check("holding() true during grace", m.holding(3000));
+        m.onFailure(F, "read timed out", 7000);
+        check("still held at 6 s", m.link() == com.tuneflow.core.media.LinkState.RECONNECTING);
+        var gone = m.onFailure(F, "read timed out", 10_000);
+        check("after grace the song is dropped + DISCONNECTED", !gone.hasTrack() && m.link() == com.tuneflow.core.media.LinkState.DISCONNECTED && m.outages() == 1);
+        m.onAnswer(trk("Song", true, 6, 77), 11_000);
+        check("recovery -> CONNECTED, reconnect counted", m.link() == com.tuneflow.core.media.LinkState.CONNECTED && m.reconnects() >= 1);
+        // paused / idle are healthy links
+        m.onAnswer(trk("Song", false, 7, 77), 12_000);
+        check("paused = CONNECTED + PAUSED", m.link() == com.tuneflow.core.media.LinkState.CONNECTED && m.play() == com.tuneflow.core.media.PlayState.PAUSED);
+        var idle = com.tuneflow.core.media.TrackSnapshot.disconnected(); idle.reason = "no_media_session"; idle.seq = 8; idle.boot = 77;
+        m.onAnswer(idle, 13_000);
+        check("nothing playing = CONNECTED + IDLE", m.link() == com.tuneflow.core.media.LinkState.CONNECTED && m.play() == com.tuneflow.core.media.PlayState.IDLE);
+        var noperm = com.tuneflow.core.media.TrackSnapshot.disconnected(); noperm.reason = "notification_access_missing"; noperm.seq = 9; noperm.boot = 77;
+        m.onAnswer(noperm, 14_000);
+        check("no notification access = PERMISSION_REQUIRED", m.link() == com.tuneflow.core.media.LinkState.PERMISSION_REQUIRED);
+        // stale / duplicate answers
+        var m2 = new com.tuneflow.core.media.LinkMonitor();
+        m2.onAnswer(trk("New", true, 20, 5), 0);
+        var st = m2.onAnswer(trk("Old", true, 19, 5), 10);
+        check("older seq (same run) is dropped", "New".equals(st.title) && m2.staleDropped() == 1);
+        var st2 = m2.onAnswer(trk("Fresh run", true, 1, 6), 20);
+        check("companion restart (new boot) resets the counter", "Fresh run".equals(st2.title));
+        var m3 = new com.tuneflow.core.media.LinkMonitor();
+        m3.onAnswer(trk("X", true, 1, 1), 0);
+        for (int i = 0; i < 6; i++) m3.onFailure(com.tuneflow.core.media.LinkMonitor.Fail.BAD_DATA, "bad json", 9000 + i);
+        check("persistent bad data after grace = ERROR", m3.link() == com.tuneflow.core.media.LinkState.ERROR);
+
+        // playback speed in the clock
+        var clock = new com.tuneflow.core.media.PlaybackClock();
+        var sp = trk("S", true, 1, 1); sp.positionMs = 1000; sp.speed = 2f;
+        clock.update(sp, 0);
+        check("clock honours playback speed", Math.abs(clock.positionMs(1_000_000_000L) - 3000) <= 2);
+        var sp1 = trk("S", true, 1, 1); sp1.positionMs = 1000;
+        var clock1 = new com.tuneflow.core.media.PlaybackClock(); clock1.update(sp1, 0);
+        check("speed defaults to 1x", Math.abs(clock1.positionMs(1_000_000_000L) - 2000) <= 2);
+
+        // latency stats
+        var lt = new com.tuneflow.core.media.LatencyTracker();
+        for (int i = 1; i <= 100; i++) lt.record("x", i);
+        var ls = lt.stats("x");
+        check("latency mean/p95/max", ls.count() == 100 && Math.abs(ls.mean() - 50.5) < 0.01 && ls.p95() == 95 && ls.max() == 100 && ls.last() == 100);
+        for (int i = 0; i < 300; i++) lt.record("y", 10);
+        check("latency ring is bounded", lt.stats("y").count() == 128);
+        lt.record("z", -5); lt.record("z", 99_999_999);
+        check("latency ignores garbage", lt.stats("z").count() == 1 && lt.stats("z").max() == 0);
+
+        // lyrics config: defaults, clamping, persistence, groups, damage
+        var c = new com.tuneflow.core.lyrics.LyricsConfig();
+        check("lyrics defaults: pink current line, bottom, enabled", c.enabled && c.currentColor == 0xFFFFC2DC && c.place == com.tuneflow.core.lyrics.LyricsConfig.Place.BOTTOM);
+        c.size = 99; c.syncMs = 99999; c.prevLines = -4; c.nextLines = 40; c.width = Float.NaN; c.bgOpacity = 5; c.normalize();
+        check("lyrics config clamps", c.size == 3f && c.syncMs == 5000 && c.prevLines == 0 && c.nextLines == 3 && c.width == 0.25f && c.bgOpacity == 1f);
+        try {
+            Path f = Files.createTempFile("tfl", ".properties");
+            var d = new com.tuneflow.core.lyrics.LyricsConfig();
+            d.size = 2.2f; d.syncMs = -350; d.anim = com.tuneflow.core.lyrics.LyricsConfig.Anim.POP; d.currentColor = 0xFF123456; d.nextLines = 3; d.bgCorner = com.tuneflow.core.lyrics.LyricsConfig.Corner.PILL;
+            d.place = com.tuneflow.core.lyrics.LyricsConfig.Place.TOP; d.align = com.tuneflow.core.lyrics.LyricsConfig.Align.RIGHT; d.outline = true; d.fadeInMs = 640;
+            d.save(f);
+            var r = com.tuneflow.core.lyrics.LyricsConfig.load(f);
+            check("lyrics config round-trips", r.size == 2.2f && r.syncMs == -350 && r.anim == com.tuneflow.core.lyrics.LyricsConfig.Anim.POP && r.currentColor == 0xFF123456
+                && r.nextLines == 3 && r.bgCorner == com.tuneflow.core.lyrics.LyricsConfig.Corner.PILL && r.place == com.tuneflow.core.lyrics.LyricsConfig.Place.TOP
+                && r.align == com.tuneflow.core.lyrics.LyricsConfig.Align.RIGHT && r.outline && r.fadeInMs == 640 && r.loadNote.isEmpty());
+            // group reset touches only that group
+            r.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.COLORS);
+            check("reset COLORS only", r.currentColor == 0xFFFFC2DC && r.size == 2.2f && r.syncMs == -350 && r.anim == com.tuneflow.core.lyrics.LyricsConfig.Anim.POP);
+            r.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.SYNC);
+            check("reset SYNC only", r.syncMs == 0 && r.size == 2.2f);
+            r.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.ALL);
+            check("reset ALL = defaults", r.size == 1.3f && r.anim == com.tuneflow.core.lyrics.LyricsConfig.Anim.KARAOKE && r.nextLines == 1);
+            // damaged files fall back to defaults and say why
+            Files.writeString(f, "size=abc\nnextLines=zzz\nanim=NOPE\ncurrentColor=zz\nsyncMs=1e9\n\u0000garbage");
+            var bad = com.tuneflow.core.lyrics.LyricsConfig.load(f);
+            check("damaged lyrics config -> safe values", bad.size == 1.3f && bad.nextLines == 1 && bad.anim == com.tuneflow.core.lyrics.LyricsConfig.Anim.KARAOKE && bad.currentColor == 0xFFFFC2DC && bad.syncMs == 0);
+            Files.write(f, new byte[] { (byte) 0xFF, (byte) 0xFE, 0x5C, 0x75, 0x5A });   // a malformed unicode escape makes Properties.load throw
+            var bad2 = com.tuneflow.core.lyrics.LyricsConfig.load(f);
+            check("unreadable lyrics config -> defaults + reason", bad2.size == 1.3f && !bad2.loadNote.isEmpty());
+            check("missing file -> defaults", com.tuneflow.core.lyrics.LyricsConfig.load(f.resolveSibling("nope-" + System.nanoTime())).enabled);
+            Files.deleteIfExists(f);
+        } catch (java.io.IOException e) { check("lyrics config io: " + e, false); }
+
+        // layout: hotbar clearance + on-screen for many screens and settings
+        boolean ok = true;
+        int[][] screens = { { 427, 240 }, { 854, 480 }, { 320, 180 }, { 1280, 720 }, { 300, 300 } };
+        for (int[] sc : screens) for (var pl : com.tuneflow.core.lyrics.LyricsConfig.Place.values()) for (int above : new int[] { 8, 40, 90 }) for (int below : new int[] { 8, 40, 90 }) for (int half : new int[] { 20, 150, 400 }) {
+            var cc = new com.tuneflow.core.lyrics.LyricsConfig(); cc.place = pl; cc.x = 0.1f; cc.y = 0.97f; cc.normalize();
+            var p = com.tuneflow.core.lyrics.LyricsLayout.clamp(com.tuneflow.core.lyrics.LyricsLayout.base(cc, sc[0], sc[1]), sc[0], sc[1], above, below, half);
+            boolean overlapsX = Math.abs(p.cx() - sc[0] / 2) < com.tuneflow.core.lyrics.LyricsLayout.HOTBAR_HALF_W + half;
+            if (above + below + com.tuneflow.core.lyrics.LyricsLayout.HOTBAR_ZONE < sc[1]) {
+                if (p.cy() - above < 0) ok = false;
+                if (overlapsX && p.cy() + below > sc[1] - com.tuneflow.core.lyrics.LyricsLayout.HOTBAR_ZONE) ok = false;
+                if (p.cy() + below > sc[1]) ok = false;
+            }
+            if (half * 2 <= sc[0] && (p.cx() - half < 0 || p.cx() + half > sc[0])) ok = false;
+        }
+        check("lyrics layout: on screen and clear of the hotbar", ok);
     }
 
     static void check(String name, boolean ok) {

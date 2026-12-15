@@ -77,7 +77,12 @@ public final class TuneFlowClient implements ClientModInitializer {
                     TuneFlowRuntime.markDirty();
                     ctx.getSource().sendFeedback(Text.literal("TuneFlow sky lyrics: " + (s.skyLyrics ? "on" : "off")));
                     return 1;
-                }))
+                })
+                .then(ClientCommandManager.literal("hud").executes(ctx -> {
+                    boolean on = TuneFlowRuntime.toggleLyricsManual();
+                    ctx.getSource().sendFeedback(Text.literal("TuneFlow lyrics HUD manual show: " + (on ? "on" : "off") + " (used when 'Auto show' is off)"));
+                    return 1;
+                })))
                 .then(ClientCommandManager.literal("peek").executes(ctx -> {
                     TuneFlowRuntime.LIVE.poke();
                     return 1;

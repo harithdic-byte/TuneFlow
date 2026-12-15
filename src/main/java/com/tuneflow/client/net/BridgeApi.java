@@ -49,6 +49,8 @@ public final class BridgeApi {
         long now = System.currentTimeMillis();
         l.add("Address: " + base + "/now-playing  port 38765 (Spotify OAuth uses 38766, a different port)");
         l.add("State: " + lastStatus);
+        l.add("Link: " + LinkHub.LINK.summary(now));
+        for (var st : LinkHub.LATENCY.all()) l.add("Latency " + st.line());
         l.add("Protocol: " + (pushCapable ? "push (long-poll, change counter " + seq + ")" : "polling (companion has no push support - update the APK)"));
         l.add("Requests ok/failed: " + okCount + "/" + failCount + (lastOkMs > 0 ? ", last success " + (now - lastOkMs) / 1000 + "s ago" : ", never succeeded"));
         if (!lastError.isEmpty()) l.add("Last error: " + lastError);
@@ -95,13 +97,29 @@ public final class BridgeApi {
         if (reason == null || reason.isEmpty()) return "companion reachable, nothing playing";
         return switch (reason) {
             case "notification_access_missing" -> "companion reachable, but Notification access is not granted";
+            case "stopped" -> "companion reachable, playback stopped";
             case "no_media_session" -> "companion reachable, no music session yet (start playing in Spotify)";
             case "session_without_metadata" -> "companion reachable, the music app exposes no song info";
             default -> "companion: " + reason;
         };
     }
 
+    private static volatile com.tuneflow.core.media.LinkMonitor.Fail lastFailKind = com.tuneflow.core.media.LinkMonitor.Fail.NONE;
+    public static com.tuneflow.core.media.LinkMonitor.Fail lastFailKind() { return lastFailKind; }
+    public static String lastError() { return lastError; }
+
+    private static com.tuneflow.core.media.LinkMonitor.Fail kindOf(Throwable e, boolean http) {
+        var F = com.tuneflow.core.media.LinkMonitor.Fail.class;
+        if (http) return com.tuneflow.core.media.LinkMonitor.Fail.HTTP;
+        if (e instanceof java.net.ConnectException) return com.tuneflow.core.media.LinkMonitor.Fail.REFUSED;
+        if (e instanceof java.net.SocketTimeoutException) return com.tuneflow.core.media.LinkMonitor.Fail.TIMEOUT;
+        if (e instanceof java.net.SocketException || e instanceof java.io.EOFException) return com.tuneflow.core.media.LinkMonitor.Fail.RESET;
+        if (e instanceof RuntimeException) return com.tuneflow.core.media.LinkMonitor.Fail.BAD_DATA;
+        return com.tuneflow.core.media.LinkMonitor.Fail.OTHER;
+    }
+
     private static void fail(String status, Throwable e) {
+        lastFailKind = e == null ? com.tuneflow.core.media.LinkMonitor.Fail.HTTP : kindOf(e, false);
         lastStatus = status;
         lastError = e == null ? "" : e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
         failCount++;
@@ -171,8 +189,9 @@ public final class BridgeApi {
                 lastBody = body.length() > 200 ? body.substring(0, 200) + "..." : body;
                 TrackSnapshot t;
                 try { t = GSON.fromJson(body, TrackSnapshot.class); }
-                catch (RuntimeException je) { fail("companion sent unreadable data", je); return TrackSnapshot.disconnected(); }
-                if (t == null) { fail("companion sent an empty reply", null); return TrackSnapshot.disconnected(); }
+                catch (RuntimeException je) { fail("companion sent unreadable data", je); lastFailKind = com.tuneflow.core.media.LinkMonitor.Fail.BAD_DATA; return TrackSnapshot.disconnected(); }
+                if (t == null) { fail("companion sent an empty reply", null); lastFailKind = com.tuneflow.core.media.LinkMonitor.Fail.BAD_DATA; return TrackSnapshot.disconnected(); }
+                t.recvAt = System.currentTimeMillis();
                 ok = true; lastOk = true;
                 seq = t.seq; pushCapable = t.seq > 0;
                 okCount++; lastOkMs = System.currentTimeMillis(); lastError = ""; lastHttp = 200;

@@ -9,6 +9,7 @@ public final class PlaybackClock {
     private long baseNanos;
     private long durationMs;
     private boolean playing;
+    private float speed = 1f;
     private boolean has;
     private String key = "";
 
@@ -26,6 +27,7 @@ public final class PlaybackClock {
         }
         baseNanos = nowNanos;
         playing = t.isPlaying();
+        speed = t.playbackSpeed();
         key = t.key();
         has = true;
     }
@@ -33,7 +35,7 @@ public final class PlaybackClock {
     public long positionMs(long nowNanos) {
         if (!has) return 0;
         long pos = basePosMs;
-        if (playing) pos += (nowNanos - baseNanos) / 1_000_000L;
+        if (playing) pos += Math.round((nowNanos - baseNanos) / 1_000_000.0 * speed);
         if (pos < 0) pos = 0;
         if (durationMs > 0 && pos > durationMs) pos = durationMs;
         return pos;
