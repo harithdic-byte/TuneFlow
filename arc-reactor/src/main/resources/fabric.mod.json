@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "harith_arc_reactor",
+  "version": "${version}",
+  "name": "Harith Arc Reactor",
+  "description": "Animated weapon, armor and combat-themed visual assets. No sky features.",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.harith.arcreactor.HarithArcReactor"] },
+  "depends": { "fabricloader": ">=0.20.1", "minecraft": "1.21.11", "java": ">=21", "fabric-api": "*" }
+}
