@@ -107,7 +107,7 @@ tasks.register("generateFlamingPack") {
 }
 
 sourceSets.main.resources.srcDir(generatedPackDir)
-tasks.named("processResources") { dependsOn tasks.named("generateFlamingPack") }
+tasks.named("processResources") {\n    dependsOn tasks.named("generateFlamingPack")\n    inputs.property("version", project.version)\n    filesMatching("fabric.mod.json") { expand("version": project.version) }\n}
 
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(21) }
