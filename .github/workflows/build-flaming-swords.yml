@@ -1,0 +1,33 @@
+name: Build Harith Flaming Swords
+
+on:
+  push:
+    branches: [flaming-swords-fix]
+    paths:
+      - "flaming-swords/**"
+      - ".github/workflows/build-flaming-swords.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flaming-swords
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Build mod
+        run: gradle build
+      - name: Upload JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: Harith-Flaming-Swords-1.21.11
+          path: flaming-swords/build/libs/*.jar
+          if-no-files-found: error
