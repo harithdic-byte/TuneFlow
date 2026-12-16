@@ -43,9 +43,10 @@ public final class LyricsWorld3D {
     private static volatile Feed feed = new Feed(false, "", Lyrics.EMPTY, 0, false, 0);
 
     private static final LyricsAnim ANIM = new LyricsAnim();
+    private static final com.tuneflow.core.lyrics.LyricsDrift DRIFT = new com.tuneflow.core.lyrics.LyricsDrift();
     private static final LyricsScene3D.State STATE = new LyricsScene3D.State();
     private static long lastNanos;
-    private static int lastWorld;
+    private static int lastWorld, lastWorld2;
     /** Diagnostics for /tuneflow diag. */
     public static volatile int lastItems, lastSubmits;
     public static volatile String lastError = "";
@@ -57,11 +58,11 @@ public final class LyricsWorld3D {
 
     /** True when the world renderer is responsible for these lyrics (the 2D HUD then stays quiet). */
     public static boolean owns(LyricsConfig c, LyricsService.State st) {
-        return c.render == LyricsConfig.Render.WORLD_3D && !failed && World3D.active()
+        return c.render != LyricsConfig.Render.HUD_2D && !failed && World3D.active()
             && st != null && st.status() == LyricsService.Status.READY && st.synced() != null && !st.synced().isEmpty();
     }
 
-    public static void reset() { ANIM.update("", -1, false, 0, new LyricsConfig()); STATE.reanchor(); LyricsGlyphs.clear(); }
+    public static void reset() { DRIFT.clear(); ANIM.update("", -1, false, 0, new LyricsConfig()); STATE.reanchor(); LyricsGlyphs.clear(); }
     public static void reanchor() { STATE.reanchor(); }
 
     /** Entry from the world render pass (already inside World3D's guarded draw). */
@@ -85,7 +86,7 @@ public final class LyricsWorld3D {
         double dt = lastNanos == 0 ? 0 : Math.min(0.25, (now - lastNanos) / 1e9);
         lastNanos = now;
         lastItems = 0; lastSubmits = 0;
-        if (c.render != LyricsConfig.Render.WORLD_3D || !f.visible || f.lyrics.isEmpty()) {
+        if (c.render == LyricsConfig.Render.HUD_2D || !f.visible || f.lyrics.isEmpty()) {
             ANIM.update(f.key, -1, false, dt, c);       // keeps the track key current so a song change always resets
             return;
         }
@@ -103,7 +104,14 @@ public final class LyricsWorld3D {
         LyricsScene3D.Cam cam = new LyricsScene3D.Cam(camPos.x, camPos.y, camPos.z, camera.getYaw(), camera.getPitch());
         int worldKey = System.identityHashCode(mc.world);
         if (worldKey != lastWorld) { lastWorld = worldKey; STATE.reanchor(); }
-        List<LyricsScene3D.Item> items = LyricsScene3D.build(c, STATE, cam, ANIM, cur, f.lyrics.size(), prog, dt, worldKey);
+        List<LyricsScene3D.Item> items;
+        if (c.render == LyricsConfig.Render.FLYING) {
+            if (worldKey != lastWorld2) { lastWorld2 = worldKey; DRIFT.clear(); }
+            DRIFT.update(c, f.key, cur, cam, ANIM);
+            items = DRIFT.items(c, cam, cur);
+        } else {
+            items = LyricsScene3D.build(c, STATE, cam, ANIM, cur, f.lyrics.size(), prog, dt, worldKey);
+        }
         lastItems = items.size();
         if (items.isEmpty()) return;
 
@@ -132,7 +140,9 @@ public final class LyricsWorld3D {
             ms.push();
             ms.multiplyPositionMatrix(mat);
             float h = p.height();
-            float depthPx = current ? Math.min(c.maxLayers, Math.round(c.textDepth * 6f)) * 0.8f : 0f;
+            int qLayers = c.quality == LyricsConfig.Quality.LOW ? 0 : c.quality == LyricsConfig.Quality.MEDIUM ? 2 : c.maxLayers;
+            float depthPx = current ? Math.min(qLayers, Math.round(c.textDepth * 6f)) * 0.8f : 0f;
+            boolean fx = c.quality != LyricsConfig.Quality.LOW;
 
             if (current && c.bgEnabled && c.bgStyle != LyricsConfig.BgStyle.NONE) backdrop(ctx, ms, c, p, h, depthPx, (float) ANIM.time, alpha);
 
@@ -140,7 +150,7 @@ public final class LyricsWorld3D {
             int consumed = 0;
             for (int j = 0; j < p.subs.size(); j++) {
                 LyricsGlyphs.Sub s = p.subs.get(j);
-                float x0 = -s.w / 2f, y0 = -h / 2f + j * LyricsGlyphs.LINE_H + 1f;
+                float x0 = alignX(c, text, s.w, p.widest), y0 = -h / 2f + j * LyricsGlyphs.LINE_H + 1f;
                 int lit = litTotal < 0 ? s.cps.length : Math.max(0, Math.min(s.cps.length, litTotal - consumed));
                 consumed += s.cps.length;
                 // 1) extrusion: stacked darker copies behind the text give the letters real thickness
@@ -157,7 +167,7 @@ public final class LyricsWorld3D {
                     }
                 }
                 // 2) glow: one wider, tinted copy behind the glyphs
-                if (current && (c.glow || c.neon)) {
+                if (current && fx && (c.glow || c.neon)) {
                     ms.push(); ms.translate(0, 0, -0.4f);
                     int gc = Argb.withAlpha(c.highlightColor | 0xFF000000, (int) (255 * alpha * (c.neon ? 0.55f : 0.35f)));
                     submitRun(ctx, ms, s, x0, y0, s.cps.length, false, gc, c.highlightColor, tl, gc);
@@ -176,6 +186,11 @@ public final class LyricsWorld3D {
             }
             ms.pop();
         }
+    }
+
+    private static float alignX(LyricsConfig c, String text, float w, float widest) {
+        LyricsConfig.Align a = com.tuneflow.core.text.BidiText.isRtl(text) ? c.alignArabic : c.alignEnglish;
+        return switch (a) { case LEFT -> -widest / 2f; case RIGHT -> widest / 2f - w; default -> -w / 2f; };
     }
 
     /** One wrapped subline. `lit` = characters already sung (karaoke). tint >= 0 draws it in that single RGB colour. */

@@ -500,7 +500,7 @@ public final class SettingsScreen extends Screen {
         c.fill(vsw / 2 - 91, vsh - 32, vsw / 2 - 10, vsh - 28, Argb.mulAlpha(0xFFB03030, 0.7f * oe));    // health bar stand-in
         long pos = (System.nanoTime() - demoStart) / 1_000_000L + 3000 + cfg.syncMs;
         try {
-            if (cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D) {
+            if (cfg.render != com.tuneflow.core.lyrics.LyricsConfig.Render.HUD_2D) {
                 c.fill(0, vsh * 3 / 5, vsw, vsh, Argb.mulAlpha(0xFF2C3B2A, 0.9f * oe));          // ground stand-in so depth reads
                 preview3d.draw(c, vsw, vsh, "demo", demoLyrics, Math.floorMod(pos, 200_000L), cfg, dt);
             } else {
@@ -512,11 +512,11 @@ public final class SettingsScreen extends Screen {
         }
         int tx = bx + bw + 8;
         Ui.text(c, "LIVE PREVIEW", tx, y + 6, Argb.mulAlpha(accent(), oe), true);
-        Ui.text(c, cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "3D scene, same math as game" : "2D HUD renderer", tx, y + 18, Argb.mulAlpha(0xFF8FA0B0, oe), false);
+        Ui.text(c, cfg.render != com.tuneflow.core.lyrics.LyricsConfig.Render.HUD_2D ? "3D scene, same math as game" : "2D HUD renderer", tx, y + 18, Argb.mulAlpha(0xFF8FA0B0, oe), false);
         Ui.text(c, "Sync: " + (cfg.syncMs > 0 ? "+" : "") + cfg.syncMs + " ms", tx, y + 34, Argb.mulAlpha(0xFFE4EDF4, oe), false);
         var st = LyricsService.state();
         Ui.text(c, "Now: " + Ui.fit(st.status().name().toLowerCase(), 110), tx, y + 46, Argb.mulAlpha(0xFFB8C6D3, oe), false);
-        Ui.text(c, cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "projected; game uses GPU world pass" : "Drag the sliders below", tx, y + 66, Argb.mulAlpha(0xFF6B7B8C, oe), false);
+        Ui.text(c, cfg.render != com.tuneflow.core.lyrics.LyricsConfig.Render.HUD_2D ? "projected; game uses GPU world pass" : "Drag the sliders below", tx, y + 66, Argb.mulAlpha(0xFF6B7B8C, oe), false);
     }
 
     private Row header(String text) { return new HeaderRow(text); }
@@ -601,7 +601,7 @@ public final class SettingsScreen extends Screen {
 
     // ---------------------------------------------------------------- 0.8.2 Lyrics sections
     private enum LSec {
-        GENERAL("General"), WORLD("3D Space"), MOTION("Motion"), FONTS("Fonts"), COLORS("Colors"),
+        GENERAL("General"), FLYING("Flying"), WORLD("3D Space"), MOTION("Motion"), FONTS("Fonts"), COLORS("Colors"),
         BACKDROP("Backdrop"), LINES("Lines"), SYNC("Sync"), HUD2D("2D HUD"), ADVANCED("Advanced");
         final String label; LSec(String l) { label = l; }
     }
@@ -612,6 +612,7 @@ public final class SettingsScreen extends Screen {
         r.add(new SectionRow());
         switch (lsec) {
             case GENERAL -> generalRows(r);
+            case FLYING -> flyRows(r);
             case WORLD -> worldRows(r);
             case MOTION -> motionRows(r);
             case FONTS -> fontRows(r);
@@ -634,7 +635,7 @@ public final class SettingsScreen extends Screen {
         r.add(header("Lyrics"));
         r.add(toggle("Enable lyrics", () -> L.enabled, v -> L.enabled = v));
         r.add(choice("Rendering", com.tuneflow.core.lyrics.LyricsConfig.Render.values(), () -> L.render, v -> L.render = v));
-        r.add(info("3D renderer", () -> com.tuneflow.client.render3d.LyricsWorld3D.failed ? "OFF (error) - 2D fallback" : (L.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "world space" : "2D HUD selected")));
+        r.add(info("3D renderer", () -> com.tuneflow.client.render3d.LyricsWorld3D.failed ? "OFF (error) - 2D fallback" : (L.render == com.tuneflow.core.lyrics.LyricsConfig.Render.HUD_2D ? "2D HUD selected" : "world space")));
         r.add(toggle("Auto show when music starts", () -> L.autoShow, v -> L.autoShow = v));
         r.add(toggle("Hide when no track", () -> L.hideWhenNoTrack, v -> L.hideWhenNoTrack = v));
         r.add(toggle("Show while paused", () -> L.showWhenPaused, v -> L.showWhenPaused = v));
@@ -648,6 +649,27 @@ public final class SettingsScreen extends Screen {
         r.add(button("Re-anchor here (world fixed)", () -> { com.tuneflow.client.render3d.LyricsWorld3D.reanchor(); preview3d.reanchor(); }));
         r.add(info("Tip", () -> "Follow = floats in front of you; World fixed stays where placed"));
         resetBtn(r, "Reset ALL lyrics settings", com.tuneflow.core.lyrics.LyricsConfig.Group.ALL);
+    }
+
+    private void flyRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Flying lyrics (each line is its own world object)"));
+        r.add(choice("Rendering", com.tuneflow.core.lyrics.LyricsConfig.Render.values(), () -> L.render, v -> L.render = v));
+        r.add(choice("Animation style", com.tuneflow.core.lyrics.LyricsConfig.FlyPreset.values(), () -> L.flyPreset, v -> L.flyPreset = v));
+        r.add(slider("Text size", 0.6f, 6f, 0.1f, () -> L.flyScale, v -> L.flyScale = v, v -> pct(v / 2.2f)));
+        r.add(slider("Floating speed", 0f, 4f, 0.1f, () -> L.flySpeed, v -> L.flySpeed = v, v -> String.format("%.1fx", v)));
+        r.add(slider("Movement intensity", 0f, 2f, 0.05f, () -> L.flyIntensity, v -> L.flyIntensity = v, v -> pct(v)));
+        r.add(slider("Spawn distance", 3f, 30f, 0.5f, () -> L.spawnDistance, v -> L.spawnDistance = v, v -> blk(v) + " blocks"));
+        r.add(slider("Spawn height", -3f, 5f, 0.1f, () -> L.spawnHeight, v -> L.spawnHeight = v, v -> blk(v)));
+        r.add(slider("Spawn spread", 0f, 6f, 0.1f, () -> L.spawnSpread, v -> L.spawnSpread = v, v -> blk(v)));
+        r.add(slider("Maximum active lines", 1f, 12f, 1f, () -> (float) L.maxActive, v -> L.maxActive = Math.round(v), v -> Math.round(v) + ""));
+        r.add(slider("Line lifetime", 3f, 20f, 0.5f, () -> L.flyLife, v -> L.flyLife = v, v -> blk(v) + " s"));
+        r.add(toggle("Lines follow the view (off = stay in the world)", () -> L.flyFollowView, v -> L.flyFollowView = v));
+        r.add(choice("Arabic alignment", com.tuneflow.core.lyrics.LyricsConfig.Align.values(), () -> L.alignArabic, v -> L.alignArabic = v));
+        r.add(choice("English alignment", com.tuneflow.core.lyrics.LyricsConfig.Align.values(), () -> L.alignEnglish, v -> L.alignEnglish = v));
+        r.add(choice("Performance quality", com.tuneflow.core.lyrics.LyricsConfig.Quality.values(), () -> L.quality, v -> L.quality = v));
+        r.add(info("Unit", () -> "a line = one lyric line (no per-word timing exists)"));
+        resetBtn(r, "Reset flying settings", com.tuneflow.core.lyrics.LyricsConfig.Group.FLY);
     }
 
     private void worldRows(List<Row> r) {

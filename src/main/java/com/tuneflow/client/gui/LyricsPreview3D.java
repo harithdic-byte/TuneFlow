@@ -26,6 +26,7 @@ import java.util.List;
 public final class LyricsPreview3D {
     private final LyricsAnim anim = new LyricsAnim();
     private final LyricsScene3D.State st = new LyricsScene3D.State();
+    private final com.tuneflow.core.lyrics.LyricsDrift drift = new com.tuneflow.core.lyrics.LyricsDrift();
     private double t;
     private final float[] aff = new float[6];
     public static final float FOV = 36f;      // narrower than the game so the miniature stays readable
@@ -40,7 +41,9 @@ public final class LyricsPreview3D {
         float yaw = cfg.previewOrbit ? (float) Math.sin(t * 0.6) * 14f : 0f, pit = cfg.previewOrbit ? (float) Math.sin(t * 0.45) * 3.5f : 0f;
         LyricsScene3D.Cam cam = new LyricsScene3D.Cam(0, 0, 0, yaw, pit);
         float prog = cur >= 0 ? ly.progress(cur, posMs) : 0f;
-        List<LyricsScene3D.Item> items = new ArrayList<>(LyricsScene3D.build(cfg, st, cam, anim, cur, ly.size(), prog, dt, 7));
+        List<LyricsScene3D.Item> items;
+        if (cfg.render == LyricsConfig.Render.FLYING) { drift.update(cfg, key, cur, cam, anim); items = new ArrayList<>(drift.items(cfg, cam, cur)); }
+        else items = new ArrayList<>(LyricsScene3D.build(cfg, st, cam, anim, cur, ly.size(), prog, dt, 7));
         items.sort(Comparator.comparingDouble((LyricsScene3D.Item i) -> -i.dist));
         TextRenderer font = MinecraftClient.getInstance().textRenderer;
         var m = c.getMatrices();
@@ -94,7 +97,7 @@ public final class LyricsPreview3D {
             int consumed = 0;
             for (int j = 0; j < p.subs.size(); j++) {
                 LyricsGlyphs.Sub s = p.subs.get(j);
-                float x0 = -s.w / 2f, y0 = -h / 2f + j * LyricsGlyphs.LINE_H + 1f;
+                float x0 = com.tuneflow.client.render3d.LyricsGlyphs.alignX(cfg, text, s.w, p.widest), y0 = -h / 2f + j * LyricsGlyphs.LINE_H + 1f;
                 int lit = litTotal < 0 ? s.cps.length : Math.max(0, Math.min(s.cps.length, litTotal - consumed));
                 consumed += s.cps.length;
                 if (current && depthPx > 0.1f && cfg.shadow3d) {

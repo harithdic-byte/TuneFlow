@@ -144,7 +144,7 @@ public class Smoke {
           tabF.set(sc,lyr); secF.set(sc,sec); rowsF.set(sc,bm.invoke(sc,lyr)); sc.render(d,300,200,0);
           sections++;
         }
-        check("lyrics panel: all "+sections+" sections build, draw and take clicks ("+rowTotal+" rows)", sections==10 && rowTotal>120);
+        check("lyrics panel: all "+sections+" sections build, draw and take clicks ("+rowTotal+" rows)", sections==11 && rowTotal>120);
         check("lyrics 3D preview stand-in produced finite projected lines", com.tuneflow.client.gui.LyricsPreview3D.lastFinite);
       } catch (Throwable e) { check("lyrics panel sections: "+e, false); e.printStackTrace(); }
       check("settings screen balanced @"+size[0]+"x"+size[1], d.m.depth()==0 && d.scissor==0);

@@ -21,8 +21,10 @@ public final class LyricsConfig {
     public enum Anim { KARAOKE, SLIDE, FADE, POP, MINIMAL }
     public enum Corner { SQUARE, ROUNDED, PILL }
     public enum Group { ALL, POSITION, SIZE, LINES, COLORS, BACKGROUND, TEXT, ANIMATION, SYNC, BEHAVIOUR,
-        WORLD, ROTATION, DEPTH, LAYOUT, FONT, EFFECTS, MOTION, BACKDROP3D }
-    public enum Render { WORLD_3D, HUD_2D }
+        WORLD, ROTATION, DEPTH, LAYOUT, FONT, EFFECTS, MOTION, BACKDROP3D, FLY }
+    public enum Render { FLYING, WORLD_3D, HUD_2D }
+    public enum FlyPreset { CINEMATIC_FLOAT, FLYING, DEEP_SPACE, SLOW_DRIFT, SPIRAL_FLOW, WAVE_MOTION, ATMOSPHERIC, MINIMAL, RANDOM_CINEMATIC }
+    public enum Quality { LOW, MEDIUM, HIGH }
     public enum Follow { FOLLOW_VIEW, WORLD_FIXED }
     public enum Billboard { FACE_CAMERA, YAW_ONLY, FIXED_WORLD }
     public enum Layout { VERTICAL, HORIZONTAL, CINEMATIC, DEPTH_LAYERS, CIRCULAR, WAVE, CUSTOM }
@@ -89,7 +91,7 @@ public final class LyricsConfig {
 
 
     // ================================================================= 0.8.2: floating 3D lyrics (world space)
-    public Render render = Render.WORLD_3D;
+    public Render render = Render.FLYING;
     public boolean throughWalls = true;        // false: blocks can hide the text (depth-tested)
     public boolean hideWithHud = true;         // F1 hides the lyrics too
 
@@ -146,6 +148,14 @@ public final class LyricsConfig {
     public SyncMode syncMode = SyncMode.PLAYBACK;
     public int leadMs = 120;                   // ANTICIPATE: lines start this much earlier so the motion lands on the beat
 
+    // ---- flying lyrics (each line is a world-anchored object with its own position)
+    public FlyPreset flyPreset = FlyPreset.CINEMATIC_FLOAT;
+    public float flySpeed = 1.1f, spawnDistance = 9f, spawnHeight = 0.4f, spawnSpread = 1.6f, flyLife = 8f, flyScale = 2.2f, flyIntensity = 1f;
+    public int maxActive = 5;
+    public boolean flyFollowView = false;      // false: lines stay where they spawned (real world positions)
+    public Align alignArabic = Align.CENTER, alignEnglish = Align.CENTER;
+    public Quality quality = Quality.MEDIUM;
+
     // ---- advanced
     public int maxLayers = 4;                  // cap of extrusion layers (performance)
     public float maxLinePx = 300f;             // wrap / shrink limit of one line (text pixels)
@@ -157,6 +167,9 @@ public final class LyricsConfig {
     private static void n(String name, double lo, double hi, Group g) { SPECS.add(new Spec(name, lo, hi, g)); }
     private static void o(String name, Group g) { SPECS.add(new Spec(name, 0, 0, g)); }   // boolean / enum / colour / string
     static {
+        o("flyPreset", Group.FLY); n("flySpeed", 0, 4, Group.FLY); n("spawnDistance", 3, 30, Group.FLY); n("spawnHeight", -3, 5, Group.FLY);
+        n("spawnSpread", 0, 6, Group.FLY); n("flyLife", 3, 20, Group.FLY); n("flyScale", 0.6, 6, Group.FLY); n("flyIntensity", 0, 2, Group.FLY);
+        n("maxActive", 1, 12, Group.FLY); o("flyFollowView", Group.FLY); o("alignArabic", Group.FLY); o("alignEnglish", Group.FLY); o("quality", Group.BEHAVIOUR);
         o("render", Group.BEHAVIOUR); o("throughWalls", Group.BEHAVIOUR); o("hideWithHud", Group.BEHAVIOUR);
         o("follow", Group.WORLD); o("preset", Group.WORLD); n("followLag", 0, 1, Group.WORLD); n("distance", 1.2, 14, Group.WORLD);
         n("hOffset", -4, 4, Group.WORLD); n("vOffset", -3, 3, Group.WORLD); n("depthOffset", -3, 6, Group.WORLD);

@@ -43,21 +43,21 @@ public final class LyricsScene3D {
         public void reanchor() { fixedSet = false; }
     }
 
-    private static double[] fwd(float yawDeg, float pitchDeg) {
+    static double[] fwd(float yawDeg, float pitchDeg) {
         double y = Math.toRadians(yawDeg), p = Math.toRadians(pitchDeg);
         return new double[] { -Math.sin(y) * Math.cos(p), -Math.sin(p), Math.cos(y) * Math.cos(p) };
     }
-    private static double[] right(float yawDeg) { double y = Math.toRadians(yawDeg); return new double[] { -Math.cos(y), 0, -Math.sin(y) }; }
+    static double[] right(float yawDeg) { double y = Math.toRadians(yawDeg); return new double[] { -Math.cos(y), 0, -Math.sin(y) }; }
     static double[] up(double[] r, double[] f) { return new double[] { r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0] }; }
-    private static double[] cross(double[] a, double[] b) { return new double[] { a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0] }; }
-    private static double len(double[] a) { return Math.sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]); }
-    private static double[] norm(double[] a) { double l = len(a); return l < 1e-9 ? new double[] {0,0,0} : new double[] { a[0]/l, a[1]/l, a[2]/l }; }
-    private static double[] rot(double[] v, double[] k, double deg) {
+    static double[] cross(double[] a, double[] b) { return new double[] { a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0] }; }
+    static double len(double[] a) { return Math.sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]); }
+    static double[] norm(double[] a) { double l = len(a); return l < 1e-9 ? new double[] {0,0,0} : new double[] { a[0]/l, a[1]/l, a[2]/l }; }
+    static double[] rot(double[] v, double[] k, double deg) {
         double a = Math.toRadians(deg), c = Math.cos(a), s = Math.sin(a), d = v[0]*k[0]+v[1]*k[1]+v[2]*k[2];
         double[] x = cross(k, v);
         return new double[] { v[0]*c + x[0]*s + k[0]*d*(1-c), v[1]*c + x[1]*s + k[1]*d*(1-c), v[2]*c + x[2]*s + k[2]*d*(1-c) };
     }
-    private static float angDiff(float a, float b) { float d = (b - a) % 360f; if (d > 180) d -= 360; if (d < -180) d += 360; return d; }
+    static float angDiff(float a, float b) { float d = (b - a) % 360f; if (d > 180) d -= 360; if (d < -180) d += 360; return d; }
 
     /** Layout of one slot: offsets in blocks (right, up, toward viewer), yaw in degrees. */
     private record Slot(float dx, float dy, float dz, float yaw) {}

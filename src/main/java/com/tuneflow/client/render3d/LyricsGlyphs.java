@@ -63,6 +63,11 @@ public final class LyricsGlyphs {
     private static final Map<String, Prep> CACHE = new HashMap<>();
     private static final Map<String, Boolean> FONT_OK = new HashMap<>();
 
+    public static float alignX(LyricsConfig c, String text, float w, float widest) {
+        LyricsConfig.Align a = BidiText.isRtl(text) ? c.alignArabic : c.alignEnglish;
+        return switch (a) { case LEFT -> -widest / 2f; case RIGHT -> widest / 2f - w; default -> -w / 2f; };
+    }
+
     public static void clear() { CACHE.clear(); FONT_OK.clear(); }
 
     static boolean fontExists(String id) {
