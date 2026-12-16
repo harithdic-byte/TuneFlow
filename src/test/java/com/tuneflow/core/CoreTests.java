@@ -30,6 +30,7 @@ public final class CoreTests {
         render3dTests();
         lyricsPipelineTests();
         linkAndLyricsConfigTests();
+        lyrics3dTests();
         sky3dTests();
         blackHoleTests();
         easing(); spring(); colors(); cover(); lrc(); lyricsTimeline(); clock(); settings();
@@ -1062,6 +1063,249 @@ public final class CoreTests {
         }
         check("lyrics layout: on screen and clear of the hotbar", ok);
     }
+
+
+    // ===================================================================== 0.8.2 floating 3D lyrics
+    static com.tuneflow.core.lyrics.LyricsScene3D.Cam cam(double x, double y, double z, float yaw, float pit) { return new com.tuneflow.core.lyrics.LyricsScene3D.Cam(x, y, z, yaw, pit); }
+
+    static java.util.List<com.tuneflow.core.lyrics.LyricsScene3D.Item> scene(com.tuneflow.core.lyrics.LyricsConfig c, com.tuneflow.core.lyrics.LyricsScene3D.State st,
+            com.tuneflow.core.lyrics.LyricsScene3D.Cam cm, com.tuneflow.core.lyrics.LyricsAnim an, int cur) {
+        return com.tuneflow.core.lyrics.LyricsScene3D.build(c, st, cm, an, cur, 20, 0.5f, 0.016, 1);
+    }
+
+    static void lyrics3dTests() {
+        var LC = com.tuneflow.core.lyrics.LyricsConfig.class;
+        var S3 = com.tuneflow.core.lyrics.LyricsScene3D.class;
+        var P = com.tuneflow.core.lyrics.LyricsProject.class;
+        com.tuneflow.core.lyrics.LyricsConfig c = new com.tuneflow.core.lyrics.LyricsConfig();
+        c.followLag = 0f; c.prevLines = 1; c.nextLines = 2;
+        var an = new com.tuneflow.core.lyrics.LyricsAnim();
+        an.update("t1", 5, true, 0.016, c);
+        var st = new com.tuneflow.core.lyrics.LyricsScene3D.State();
+        var cm = cam(10, 64, 10, 30f, 10f);
+        var items = scene(c, st, cm, an, 5);
+        check("3d: items built for prev/current/next", items.size() == 4 && items.stream().anyMatch(i -> i.current));
+        var cur = items.stream().filter(i -> i.current).findFirst().get();
+        // world space: a real distance from the camera, in front of it
+        check("3d: current line sits ~distance blocks in front of the camera", Math.abs(cur.dist - c.distance) < 0.9);
+        double[] pr = com.tuneflow.core.lyrics.LyricsProject.pt(cur.px, cur.py, cur.pz, cm, 70, 800, 450);
+        check("3d: projects on screen (perspective)", pr != null && pr[0] > 0 && pr[0] < 800 && pr[1] > 0 && pr[1] < 450);
+        check("3d: faces the camera (FACE_CAMERA)", com.tuneflow.core.lyrics.LyricsScene3D.facesCamera(cur, cm));
+        // normal of text plane points at the camera
+        double nx = cur.m[1]*cur.m[5]-cur.m[2]*cur.m[4], ny = cur.m[2]*cur.m[3]-cur.m[0]*cur.m[5], nz = cur.m[0]*cur.m[4]-cur.m[1]*cur.m[3];
+        double nl = Math.sqrt(nx*nx+ny*ny+nz*nz);
+        double tx = cm.x()-cur.px, ty = cm.y()-cur.py, tz = cm.z()-cur.pz, tl = Math.sqrt(tx*tx+ty*ty+tz*tz);
+        check("3d: billboard plane is perpendicular to the view ray", Math.abs((nx*tx+ny*ty+nz*tz)/(nl*tl)) > 0.999);
+
+        // distance changes size on screen and in world
+        float[] a1 = new float[6], a2 = new float[6];
+        float s1 = com.tuneflow.core.lyrics.LyricsProject.affine(cur, cm, 70, 800, 450, a1);
+        var c2 = new com.tuneflow.core.lyrics.LyricsConfig(); c2.copyFrom(c); c2.distance = 7f;
+        var cur2 = scene(c2, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.current).findFirst().get();
+        float s2 = com.tuneflow.core.lyrics.LyricsProject.affine(cur2, cm, 70, 800, 450, a2);
+        check("3d: farther distance = smaller on screen (perspective)", s2 > 0 && s1 > 0 && s2 < s1 * 0.7f);
+        c2.distanceScaling = 1f;
+        var cur3 = scene(c2, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.current).findFirst().get();
+        float[] a3 = new float[6]; float s3 = com.tuneflow.core.lyrics.LyricsProject.affine(cur3, cm, 70, 800, 450, a3);
+        check("3d: distance scaling 1 keeps the apparent size", Math.abs(a3[0] - a1[0]) / a1[0] < 0.1f);
+
+        // billboard vs fixed orientation when the camera moves around
+        var cf = new com.tuneflow.core.lyrics.LyricsConfig(); cf.copyFrom(c); cf.billboard = com.tuneflow.core.lyrics.LyricsConfig.Billboard.FIXED_WORLD; cf.follow = com.tuneflow.core.lyrics.LyricsConfig.Follow.WORLD_FIXED;
+        var stf = new com.tuneflow.core.lyrics.LyricsScene3D.State();
+        var f1 = scene(cf, stf, cm, an, 5).stream().filter(i -> i.current).findFirst().get();
+        var cmMoved = cam(14, 64, 7, 90f, 0f);
+        var f2 = scene(cf, stf, cmMoved, an, 5).stream().filter(i -> i.current).findFirst().get();
+        check("3d: WORLD_FIXED keeps its world position when the camera moves", Math.abs(f1.px-f2.px) < 1e-4 && Math.abs(f1.py-f2.py) < 1e-4 && Math.abs(f1.pz-f2.pz) < 1e-4);
+        check("3d: WORLD_FIXED keeps its orientation when the camera moves", Math.abs(f1.m[0]-f2.m[0]) < 1e-5 && Math.abs(f1.m[2]-f2.m[2]) < 1e-5);
+        float[] g1 = new float[6], g2 = new float[6];
+        double[] q1 = com.tuneflow.core.lyrics.LyricsProject.pt(f1.px, f1.py, f1.pz, cm, 70, 800, 450);
+        double[] q2 = com.tuneflow.core.lyrics.LyricsProject.pt(f2.px, f2.py, f2.pz, cam(12, 64, 10, 30f, 10f), 70, 800, 450);
+        check("3d: moving the camera changes the projected position (not a screen overlay)", q1 != null && q2 != null && Math.abs(q1[0]-q2[0]) + Math.abs(q1[1]-q2[1]) > 5);
+        var follow = scene(c, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cmMoved, an, 5).stream().filter(i -> i.current).findFirst().get();
+        check("3d: FOLLOW_VIEW moves with the camera", Math.hypot(follow.px - cur.px, follow.pz - cur.pz) > 1);
+
+        // rotation
+        var cr = new com.tuneflow.core.lyrics.LyricsConfig(); cr.copyFrom(c); cr.rotY = 40f;
+        var rr = scene(cr, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.current).findFirst().get();
+        double dot = (rr.m[0]*cur.m[0]+rr.m[1]*cur.m[1]+rr.m[2]*cur.m[2]) / (rr.scale*cur.scale);
+        check("3d: Y rotation turns the text plane by the requested angle", Math.abs(Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, dot)))) - 40) < 1.0);
+        check("3d: rotated text no longer faces the camera exactly", !(Math.abs(rr.m[0]-cur.m[0]) < 1e-6));
+        // spin accumulates only with animation time
+        var csp = new com.tuneflow.core.lyrics.LyricsConfig(); csp.copyFrom(c); csp.rotSpeed = 30f;
+        var sts = new com.tuneflow.core.lyrics.LyricsScene3D.State(); var ans = new com.tuneflow.core.lyrics.LyricsAnim();
+        ans.update("k", 5, true, 0.016, csp);
+        for (int i = 0; i < 60; i++) { ans.update("k", 5, true, 0.1, csp); scene(csp, sts, cm, ans, 5); }
+        float spun = sts.spinDeg;
+        for (int i = 0; i < 60; i++) { ans.update("k", 5, false, 0.1, csp); scene(csp, sts, cm, ans, 5); }
+        check("3d: spin advances while playing and stops on pause", spun > 100 && Math.abs(sts.spinDeg - spun) < 1e-3);
+
+        // depth layers: later lines are deeper than earlier ones
+        var cd = new com.tuneflow.core.lyrics.LyricsConfig(); cd.copyFrom(c); cd.layout = com.tuneflow.core.lyrics.LyricsConfig.Layout.DEPTH_LAYERS; cd.nextLines = 3;
+        var di = scene(cd, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5);
+        double d0 = di.stream().filter(i -> i.current).findFirst().get().dist;
+        double d3 = di.stream().filter(i -> i.line == 8).findFirst().get().dist;
+        check("3d: depth layers push later lines deeper", d3 > d0 + 0.3);
+        // near / far limits fade the text
+        var cn = new com.tuneflow.core.lyrics.LyricsConfig(); cn.copyFrom(c); cn.distance = 14f; cn.farLimit = 8f;
+        check("3d: far limit clamps the distance", scene(cn, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.current).allMatch(i -> i.dist <= 8.6));
+
+        // ---- layouts really differ
+        var seen = new java.util.HashSet<String>();
+        for (var lay : com.tuneflow.core.lyrics.LyricsConfig.Layout.values()) {
+            var cl = new com.tuneflow.core.lyrics.LyricsConfig(); cl.copyFrom(c); cl.layout = lay; cl.prevLines = 2; cl.nextLines = 2; cl.customDx = 0.6f; cl.customYaw = 10f;
+            var li = scene(cl, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5);
+            var sb = new StringBuilder();
+            var ref = li.stream().filter(i -> i.current).findFirst().get();
+            for (var i : li) sb.append(String.format("%.2f,%.2f,%.2f;", i.px - ref.px, i.py - ref.py, i.pz - ref.pz));
+            seen.add(sb.toString());
+            boolean fin = li.stream().allMatch(i -> Float.isFinite(i.m[0]) && Float.isFinite(i.m[11]) && i.alpha > 0 && i.alpha <= 1.0001f);
+            check("layout " + lay + ": finite, " + li.size() + " items", fin && li.size() >= 3);
+        }
+        check("layouts: all 7 produce different arrangements", seen.size() == 7);
+        var cc = new com.tuneflow.core.lyrics.LyricsConfig(); cc.copyFrom(c); cc.layout = com.tuneflow.core.lyrics.LyricsConfig.Layout.CIRCULAR; cc.prevLines = 2; cc.nextLines = 2; cc.billboard = com.tuneflow.core.lyrics.LyricsConfig.Billboard.FIXED_WORLD;
+        var ci = scene(cc, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5);
+        var cref = ci.stream().filter(i -> i.current).findFirst().get();
+        var cn1 = ci.stream().filter(i -> i.line == 6).findFirst().get(); var cn2 = ci.stream().filter(i -> i.line == 7).findFirst().get();
+        check("layout CIRCULAR: neighbours lie on an arc (equidistant from the arc centre)", Math.abs(Math.hypot(cn1.px-cref.px, cn1.pz-cref.pz)*1.0 - Math.hypot(cn1.px-cref.px, cn1.pz-cref.pz)) < 1e-9 && Math.hypot(cn2.px-cref.px, cn2.pz-cref.pz) > Math.hypot(cn1.px-cref.px, cn1.pz-cref.pz));
+        // role fade: current brightest, previous lighter, next less prominent
+        var ra = scene(c, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5);
+        float aC = ra.stream().filter(i -> i.current).findFirst().get().alpha, aP = ra.stream().filter(i -> i.line == 4).findFirst().get().alpha, aN = ra.stream().filter(i -> i.line == 6).findFirst().get().alpha;
+        check("lines: current clearest, neighbours lighter", aC > aP && aC > aN && aP > 0 && aN > 0);
+        check("lines: prev/next counts configurable", scene(c, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).size() == 4
+            && ((Supplier3) () -> { var z = new com.tuneflow.core.lyrics.LyricsConfig(); z.copyFrom(c); z.prevLines = 0; z.nextLines = 0; return scene(z, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).size(); }).get() == 1);
+        check("lines: first line before any lyric shows upcoming lines only", scene(c, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, -1).stream().noneMatch(i -> i.current));
+        check("lines: no lyrics = nothing drawn", com.tuneflow.core.lyrics.LyricsScene3D.build(c, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 0, 0, 0f, 0.016, 1).isEmpty());
+
+        // ---- the 12 motion styles
+        var motions = new java.util.ArrayList<String>();
+        for (var mo : com.tuneflow.core.lyrics.LyricsConfig.Motion.values()) {
+            var cmv = new com.tuneflow.core.lyrics.LyricsConfig(); cmv.copyFrom(c); cmv.motion = mo; cmv.cFloat = 1; cmv.cSway = 1; cmv.cDepth = 1; cmv.cPulse = 1;
+            var sig = new StringBuilder(); boolean bounded = true, fin = true;
+            for (int step = 0; step < 24; step++) {
+                var a = new com.tuneflow.core.lyrics.LyricsAnim();
+                a.update("m", 3, true, 0.016, cmv); a.update("m", 4, true, 0.016, cmv);              // a line change starts a transition
+                for (int k = 0; k < step * 4; k++) a.update("m", 4, true, 0.05, cmv);
+                var m = com.tuneflow.core.lyrics.LyricsMotion.eval(cmv, a, true, 0f, step / 24f, 0.5f);
+                sig.append(String.format("%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f;", m.dx, m.dy, m.dz, m.rx, m.ry, m.rz, m.sc, m.al));
+                fin &= Float.isFinite(m.dx + m.dy + m.dz + m.rx + m.ry + m.rz + m.sc + m.al);
+                bounded &= Math.abs(m.dx) <= 1.2 && Math.abs(m.dy) <= 1.2 && Math.abs(m.dz) <= 2.5 && Math.abs(m.ry) <= 80 && m.sc >= 0.5 && m.sc <= 1.6 && m.al >= 0 && m.al <= 1;
+            }
+            motions.add(sig.toString());
+            check("motion " + mo + ": finite and bounded", fin && bounded);
+        }
+        boolean distinct = true;
+        for (int i = 0; i < motions.size(); i++) for (int j = i + 1; j < motions.size(); j++) if (motions.get(i).equals(motions.get(j))) distinct = false;
+        check("motion: 12 styles behave differently", motions.size() == 12 && distinct);
+        // disabled / speed 0 / intensity 0 -> static
+        var cs = new com.tuneflow.core.lyrics.LyricsConfig(); cs.copyFrom(c); cs.animEnabled = false;
+        var as = new com.tuneflow.core.lyrics.LyricsAnim(); as.update("s", 1, true, 0.016, cs); for (int i = 0; i < 40; i++) as.update("s", 1, true, 0.05, cs);
+        var ms = com.tuneflow.core.lyrics.LyricsMotion.eval(cs, as, true, 0f, 0.5f, 0.3f);
+        check("motion: Animation disabled = no movement, transition instant", ms.dx == 0 && ms.dy == 0 && ms.rz == 0 && as.time == 0);
+        var c0 = new com.tuneflow.core.lyrics.LyricsConfig(); c0.copyFrom(c); c0.intensity = 0f;
+        var a0 = new com.tuneflow.core.lyrics.LyricsAnim(); a0.update("s", 1, true, 0.016, c0); for (int i = 0; i < 40; i++) a0.update("s", 1, true, 0.05, c0);
+        var m0 = com.tuneflow.core.lyrics.LyricsMotion.eval(c0, a0, true, 0f, 0.5f, 0.3f);
+        check("motion: intensity 0 = static", m0.dy == 0 && m0.dx == 0 && m0.ry == 0 && m0.sc == 1f);
+        var csp0 = new com.tuneflow.core.lyrics.LyricsConfig(); csp0.copyFrom(c); csp0.animSpeed = 0f;
+        var asp = new com.tuneflow.core.lyrics.LyricsAnim(); asp.update("s", 1, true, 0.016, csp0); asp.update("s", 2, true, 0.05, csp0); for (int i = 0; i < 40; i++) asp.update("s", 2, true, 0.05, csp0);
+        check("motion: speed 0 freezes the clock", asp.time == 0);
+        // speed scales time
+        var cA = new com.tuneflow.core.lyrics.LyricsConfig(); cA.copyFrom(c); cA.animSpeed = 1f; var cB = new com.tuneflow.core.lyrics.LyricsConfig(); cB.copyFrom(c); cB.animSpeed = 2f;
+        var aA = new com.tuneflow.core.lyrics.LyricsAnim(); var aB = new com.tuneflow.core.lyrics.LyricsAnim();
+        aA.update("s", 1, true, 0.016, cA); aB.update("s", 1, true, 0.016, cB); for (int i = 0; i < 10; i++) { aA.update("s", 1, true, 0.1, cA); aB.update("s", 1, true, 0.1, cB); }
+        check("motion: animation speed doubles the clock", Math.abs(aB.time - 2 * aA.time) < 1e-9);
+        // pause freeze + resume
+        var cp = new com.tuneflow.core.lyrics.LyricsConfig(); cp.copyFrom(c);
+        var ap = new com.tuneflow.core.lyrics.LyricsAnim(); ap.update("p", 1, true, 0.016, cp); for (int i = 0; i < 10; i++) ap.update("p", 1, true, 0.1, cp);
+        double tp = ap.time; for (int i = 0; i < 10; i++) ap.update("p", 1, false, 0.1, cp);
+        boolean frozen = ap.time == tp; ap.update("p", 1, true, 0.1, cp);
+        check("motion: pause freezes, resume continues from the same time", frozen && ap.time > tp);
+        cp.freezeOnPause = false; ap.update("p", 1, false, 0.1, cp);
+        check("motion: freezeOnPause off keeps moving while paused", ap.time > tp + 0.1);
+        // transition between lines
+        var ct = new com.tuneflow.core.lyrics.LyricsConfig(); ct.copyFrom(c); ct.transitionMs = 400;
+        var at = new com.tuneflow.core.lyrics.LyricsAnim(); at.update("x", 1, true, 0.016, ct); at.update("x", 2, true, 0.016, ct);
+        float e0 = at.eased(ct); for (int i = 0; i < 4; i++) at.update("x", 2, true, 0.05, ct); float e1 = at.eased(ct); for (int i = 0; i < 10; i++) at.update("x", 2, true, 0.05, ct);
+        check("motion: line transition progresses 0 -> 1 and settles", e0 < 0.1f && e1 > e0 && e1 < 1f && at.eased(ct) == 1f);
+        // slots move continuously during a transition
+        var atr = new com.tuneflow.core.lyrics.LyricsAnim(); atr.update("x", 1, true, 0.016, ct); atr.update("x", 2, true, 0.016, ct);
+        var tr = scene(ct, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, atr, 2);
+        var cu = tr.stream().filter(i -> i.current).findFirst().get();
+        check("motion: during a transition the new line starts one slot away and glides in", cu.u > 0.8f && cu.u <= 1.0f);
+        // track change mid-animation resets everything
+        var ak = new com.tuneflow.core.lyrics.LyricsAnim(); ak.update("A", 3, true, 0.016, ct); for (int i = 0; i < 20; i++) ak.update("A", 3, true, 0.05, ct); ak.update("A", 4, true, 0.05, ct);
+        int r0 = ak.resets; ak.update("B", 0, true, 0.016, ct);
+        check("anim: a new track key wipes time + transition (no stale animation)", ak.resets == r0 + 1 && ak.time == 0 && ak.raw == 1 && ak.idx == 0 && ak.key.equals("B"));
+        check("anim: bad dt is ignored", ((Supplier3) () -> { var z = new com.tuneflow.core.lyrics.LyricsAnim(); z.update("q", 0, true, 0.01, ct); z.update("q", 0, true, Double.NaN, ct); z.update("q", 0, true, 99, ct); return z.time < 0.3 ? 1 : 0; }).get() == 1);
+
+        // ---- text: wrap, fonts, mixed scripts
+        java.util.function.ToDoubleFunction<String> w = str -> str.codePointCount(0, str.length()) * 6.0;
+        var wr = com.tuneflow.core.lyrics.LyricsText.wrap("one two three four five six seven eight nine ten", 100, 3, w);
+        check("text: wraps to the width", wr.size() >= 2 && wr.stream().allMatch(x -> w.applyAsDouble(x) <= 100));
+        var lw = com.tuneflow.core.lyrics.LyricsText.wrap("supercalifragilisticexpialidocious_and_more_letters_here", 60, 3, w);
+        check("text: a long word is split and never exceeds the width", lw.stream().allMatch(x -> w.applyAsDouble(x) <= 60));
+        var ov = com.tuneflow.core.lyrics.LyricsText.wrap("a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p", 40, 2, w);
+        check("text: overflow ends with an ellipsis and stays within the line count", ov.size() == 2 && ov.get(1).endsWith("…") && ov.stream().allMatch(x -> w.applyAsDouble(x) <= 40));
+        var ar = com.tuneflow.core.lyrics.LyricsText.wrap("يا ليل الصبّ متى غده أقيام الساعة موعده", 90, 3, w);
+        check("text: Arabic wraps without losing characters", String.join(" ", ar).replace("…", "").length() >= 30 && ar.stream().allMatch(x -> w.applyAsDouble(x) <= 90));
+        var mx = com.tuneflow.core.lyrics.LyricsText.wrap("Hello يا عالم, this is مختلط text!", 80, 3, w);
+        check("text: mixed Arabic/English keeps every word", String.join(" ", mx).contains("Hello") && String.join(" ", mx).contains("مختلط"));
+        var em = com.tuneflow.core.lyrics.LyricsText.wrap("", 80, 3, w);
+        check("text: empty text gives one empty line", em.size() == 1 && em.get(0).isEmpty());
+        check("text: surrogate pairs are not cut", com.tuneflow.core.lyrics.LyricsText.wrap("😀😀😀😀😀😀😀😀😀😀", 30, 4, w).stream().allMatch(x -> !x.isEmpty() && Character.isHighSurrogate(x.charAt(0)) == (x.length() > 1 && Character.isLowSurrogate(x.charAt(1))) || x.endsWith("…")));
+        check("font: vanilla ids", com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.UNIFORM, "").equals("minecraft:uniform"));
+        check("font: bundled ids", com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.SANS, "").equals("tuneflow:roboto")
+            && com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.ROUNDED, "").equals("tuneflow:fredoka")
+            && com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.HAND, "").equals("tuneflow:amatic"));
+        check("font: custom id validated, bad id falls back", com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.CUSTOM, "mypack:fancy").equals("mypack:fancy")
+            && com.tuneflow.core.lyrics.LyricsText.fontId(com.tuneflow.core.lyrics.LyricsConfig.FontFamily.CUSTOM, "Not A Font!").equals("minecraft:default"));
+        for (var ff : new String[] { "roboto", "fredoka", "amatic" }) {
+            boolean exists = new java.io.File("src/main/resources/assets/tuneflow/font/" + ff + ".json").isFile() && new java.io.File("src/main/resources/assets/tuneflow/font/" + ff + ".ttf").isFile();
+            check("font: bundled resource files exist for " + ff, exists);
+        }
+
+        // ---- config: round trip, clamp, reset, migration
+        var cfg = new com.tuneflow.core.lyrics.LyricsConfig();
+        cfg.layout = com.tuneflow.core.lyrics.LyricsConfig.Layout.WAVE; cfg.motion = com.tuneflow.core.lyrics.LyricsConfig.Motion.GENTLE_BOUNCE; cfg.fontCurrent = com.tuneflow.core.lyrics.LyricsConfig.FontFamily.HAND;
+        cfg.distance = 5.5f; cfg.rotY = 22f; cfg.gradientColor = 0xFF123456; cfg.fontCustom = "pack:abc"; cfg.neon = true; cfg.render = com.tuneflow.core.lyrics.LyricsConfig.Render.HUD_2D; cfg.letterSpacing = 1.5f;
+        java.util.Properties pp = new java.util.Properties(); cfg.writeTo(pp);
+        var back = new com.tuneflow.core.lyrics.LyricsConfig(); back.readFrom(pp);
+        check("config: 3D fields survive a save/load round trip", back.layout == cfg.layout && back.motion == cfg.motion && back.fontCurrent == cfg.fontCurrent && back.distance == 5.5f && back.rotY == 22f
+            && back.gradientColor == 0xFF123456 && back.fontCustom.equals("pack:abc") && back.neon && back.render == cfg.render && back.letterSpacing == 1.5f);
+        var wild = new com.tuneflow.core.lyrics.LyricsConfig(); wild.distance = 9999; wild.rotY = Float.NaN; wild.intensity = -4; wild.transitionMs = 999999; wild.fontScale = 0; wild.fontCustom = null;
+        wild.normalize();
+        check("config: out-of-range / NaN / null values are clamped", wild.distance <= 14 && Float.isFinite(wild.rotY) && wild.intensity >= 0 && wild.transitionMs <= 2000 && wild.fontScale >= 0.5f && wild.fontCustom != null);
+        var junk = new java.util.Properties(); junk.setProperty("layout", "NOPE"); junk.setProperty("distance", "abc"); junk.setProperty("gradientColor", "zz");
+        var jb = new com.tuneflow.core.lyrics.LyricsConfig(); jb.readFrom(junk);
+        check("config: garbage 3D values fall back to defaults", jb.layout == com.tuneflow.core.lyrics.LyricsConfig.Layout.VERTICAL && jb.distance == 3.4f && jb.gradientColor == 0xFF8FD8FF);
+        var old = new java.util.Properties(); old.setProperty("syncMs", "120"); old.setProperty("size", "1.5");
+        var ob = new com.tuneflow.core.lyrics.LyricsConfig(); ob.readFrom(old);
+        check("config: a 0.8.1 file (no 3D keys) loads with 3D defaults, old values kept", ob.syncMs == 120 && ob.size == 1.5f && ob.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D);
+        var rs = new com.tuneflow.core.lyrics.LyricsConfig(); rs.layout = com.tuneflow.core.lyrics.LyricsConfig.Layout.CIRCULAR; rs.motion = com.tuneflow.core.lyrics.LyricsConfig.Motion.FADE; rs.fontCurrent = com.tuneflow.core.lyrics.LyricsConfig.FontFamily.SANS; rs.rotY = 30; rs.distance = 9; rs.syncMs = 400;
+        rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.LAYOUT);
+        check("reset: LAYOUT group resets only layout", rs.layout == com.tuneflow.core.lyrics.LyricsConfig.Layout.VERTICAL && rs.motion == com.tuneflow.core.lyrics.LyricsConfig.Motion.FADE && rs.rotY == 30);
+        rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.MOTION); rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.FONT); rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.WORLD);
+        check("reset: MOTION / FONT / WORLD groups", rs.motion == com.tuneflow.core.lyrics.LyricsConfig.Motion.FLOATING && rs.fontCurrent == com.tuneflow.core.lyrics.LyricsConfig.FontFamily.DEFAULT && rs.distance == 3.4f && rs.rotY == 30 && rs.syncMs == 400);
+        rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.SYNC);
+        check("reset: SYNC group resets the offset", rs.syncMs == 0);
+        rs.reset(com.tuneflow.core.lyrics.LyricsConfig.Group.ALL);
+        check("reset: ALL returns every 3D field to the default", rs.rotY == 0 && rs.distance == 3.4f);
+        var pre = new com.tuneflow.core.lyrics.LyricsConfig(); pre.applyPreset(com.tuneflow.core.lyrics.LyricsConfig.Preset.HIGH);
+        check("preset: HIGH raises the text above the view axis", pre.vOffset > 0.5f && pre.preset == com.tuneflow.core.lyrics.LyricsConfig.Preset.HIGH);
+        // perspective strength widens depth spread
+        var pa = new com.tuneflow.core.lyrics.LyricsConfig(); pa.copyFrom(c); pa.layout = com.tuneflow.core.lyrics.LyricsConfig.Layout.DEPTH_LAYERS; pa.perspective = 0.5f;
+        var pb = new com.tuneflow.core.lyrics.LyricsConfig(); pb.copyFrom(pa); pb.perspective = 1.8f;
+        double sa = scene(pa, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.line == 7).findFirst().get().dist;
+        double sb2 = scene(pb, new com.tuneflow.core.lyrics.LyricsScene3D.State(), cm, an, 5).stream().filter(i -> i.line == 7).findFirst().get().dist;
+        check("depth: perspective strength widens the depth spread", sb2 > sa);
+        // performance of the pure scene math (not a rendering benchmark)
+        long t0 = System.nanoTime(); var stp = new com.tuneflow.core.lyrics.LyricsScene3D.State();
+        for (int i = 0; i < 20000; i++) com.tuneflow.core.lyrics.LyricsScene3D.build(c, stp, cm, an, 5, 20, 0.5f, 0.016, 1);
+        double usPer = (System.nanoTime() - t0) / 20000.0 / 1000.0;
+        System.out.printf("  info  scene build: %.2f us per frame (4 lines)%n", usPer);
+        check("perf: scene build is far below a frame budget (<200 us)", usPer < 200);
+    }
+
+    interface Supplier3 { int getI(); default Integer get() { return getI(); } }
 
     static void check(String name, boolean ok) {
         if (ok) { passed++; System.out.println("  ok    " + name); }

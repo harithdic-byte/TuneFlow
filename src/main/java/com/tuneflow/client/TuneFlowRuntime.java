@@ -261,7 +261,11 @@ public final class TuneFlowRuntime {
         boolean lyricsVisible = lc.enabled && (lc.autoShow || lyricsManualShow) && (t.hasTrack() || !lc.hideWhenNoTrack)
             && (t.isPlaying() || lc.showWhenPaused);
         LyricsService.noteShown();
-        if (lyricsVisible) LYRICS_HUD.draw(ctx, sw, sh, t.hasTrack() ? t.key() : "", LyricsService.state(), lyricPos, lc, s, LIVE.accent(), dt);
+        var lst = LyricsService.state();
+        com.tuneflow.client.render3d.LyricsWorld3D.feed(lyricsVisible && com.tuneflow.client.render3d.LyricsWorld3D.owns(lc, lst), t.hasTrack() ? t.key() : "",
+            lst.synced(), lyricPos, t.isPlaying());
+        boolean world3d = lyricsVisible && com.tuneflow.client.render3d.LyricsWorld3D.owns(lc, lst);
+        if (lyricsVisible && !world3d) LYRICS_HUD.draw(ctx, sw, sh, t.hasTrack() ? t.key() : "", LyricsService.state(), lyricPos, lc, s, LIVE.accent(), dt);
         LIVE.draw(ctx, sw, sh, pos, CLOCK.durationMs(), lyrics, LyricsService.status(), s, perf);
         autosave();
         autosaveLyrics();

@@ -11,6 +11,8 @@ import net.minecraft.client.gui.*;
 import net.minecraft.client.input.KeyInput;
 
 public class Smoke {
+  static double px0(int[] sz){ float fit=Math.min(1f,Math.min((sz[0]-12f)/440,(sz[1]-12f)/262)); return (sz[0]-440*fit)/2f; }
+  static double py0(int[] sz){ float fit=Math.min(1f,Math.min((sz[0]-12f)/440,(sz[1]-12f)/262)); return (sz[1]-262*fit)/2f; }
   static int fail=0, ok=0;
   static void check(String n, boolean c){ if(c){ok++;} else {fail++; System.out.println("  FAIL "+n);} }
   static TrackSnapshot tr(String t,boolean play,long pos){ TrackSnapshot s=new TrackSnapshot(); s.connected=true; s.title=t; s.artist="Artist of "+t+" with a really long name to force marquee"; s.album="A"; s.state=play?"playing":"paused"; s.positionMs=pos; s.durationMs=200000; return s; }
@@ -126,6 +128,25 @@ public class Smoke {
             double x=px+lxx*fit; sc.mouseClicked(new Click(x,ry,0),false); sc.mouseDragged(new Click(x+10,ry,0),10,0); sc.mouseReleased(new Click(x,ry,0)); sc.render(d,(int)x,(int)ry,0);} }
         sc.mouseScrolled(0,0,0,-3); sc.mouseScrolled(0,0,0,5); for(int f=0;f<10;f++) sc.render(d,0,0,0);
       }
+      if (size[0]==854) try {
+        // every Lyrics section: build rows, draw, click and drag every row (getters/setters/formatters must not throw)
+        var tabF=SettingsScreen.class.getDeclaredField("tab"); tabF.setAccessible(true);
+        var secF=SettingsScreen.class.getDeclaredField("lsec"); secF.setAccessible(true);
+        var rowsF=SettingsScreen.class.getDeclaredField("rows"); rowsF.setAccessible(true);
+        Object lyr=null; for(Object t: tabF.getType().getEnumConstants()) if(t.toString().equals("LYRICS")) lyr=t;
+        var bm=SettingsScreen.class.getDeclaredMethod("buildRows", tabF.getType()); bm.setAccessible(true);
+        int sections=0, rowTotal=0;
+        for (Object sec: secF.getType().getEnumConstants()) {
+          tabF.set(sc,lyr); secF.set(sc,sec); rowsF.set(sc,bm.invoke(sc,lyr));
+          java.util.List<?> rl=(java.util.List<?>)rowsF.get(sc); rowTotal+=rl.size();
+          for (int f=0; f<6; f++) sc.render(d,300,200,0);
+          for (int row=0; row<40; row++) { double ry=py0(size)+(60+row*5); sc.mouseClicked(new Click(px0(size)+250,ry,0),false); sc.mouseReleased(new Click(px0(size)+250,ry,0)); sc.render(d,300,200,0); }
+          tabF.set(sc,lyr); secF.set(sc,sec); rowsF.set(sc,bm.invoke(sc,lyr)); sc.render(d,300,200,0);
+          sections++;
+        }
+        check("lyrics panel: all "+sections+" sections build, draw and take clicks ("+rowTotal+" rows)", sections==10 && rowTotal>120);
+        check("lyrics 3D preview stand-in produced finite projected lines", com.tuneflow.client.gui.LyricsPreview3D.lastFinite);
+      } catch (Throwable e) { check("lyrics panel sections: "+e, false); e.printStackTrace(); }
       check("settings screen balanced @"+size[0]+"x"+size[1], d.m.depth()==0 && d.scissor==0);
       sc.keyPressed(new KeyInput(75)); for(int f=0;f<120;f++) sc.render(d,0,0,0);
       check("screen closes via K", d.m.depth()==0);

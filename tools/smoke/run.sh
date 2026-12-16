@@ -9,6 +9,6 @@ cd "$(dirname "$0")/../.."
 : "${GSON:?set GSON to a gson jar}" "${SLF4J:?set SLF4J to an slf4j-api jar}"
 OUT=$(mktemp -d); CP="$GSON:$SLF4J"
 javac -proc:none -d "$OUT/stubs" -cp "$CP" $(find tools/smoke/stubs -name '*.java')
-SRC=$(find src/main/java -name '*.java' ! -name TuneFlowClient.java ! -name SpotifyService.java ! -name WorldBridge.java ! -name KillTracker.java ! -name World3D.java ! -name QuadBatch.java ! -name Sky3D.java)
+SRC=$(find src/main/java -name '*.java' ! -name TuneFlowClient.java ! -name SpotifyService.java ! -name WorldBridge.java ! -name KillTracker.java ! -name World3D.java ! -name QuadBatch.java ! -name Sky3D.java ! -name LyricsWorld3D.java ! -name LyricsGlyphs.java ! -name LyricsPreview3D.java)
 javac -proc:none -d "$OUT/cls" -cp "$OUT/stubs:$CP" $SRC $(find tools/smoke/override -name '*.java') tools/smoke/Smoke.java
 java -cp "$OUT/cls:$OUT/stubs:$CP" Smoke

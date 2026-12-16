@@ -134,6 +134,7 @@ public final class World3D {
         double ox = stackHasCamera ? 0 : -cam.x, oy = stackHasCamera ? 0 : -cam.y, oz = stackHasCamera ? 0 : -cam.z;
 
         Sky3D.draw(ctx, mc, s, now, tp, cam, stackHasCamera);   // sky first, so effects and cosmetics draw over it
+        LyricsWorld3D.draw(ctx, mc, cam, ox, oy, oz);            // floating lyrics (own failure counter, never trips the 3D fallback)
 
         boolean haveFx = !fxs.manager().list().isEmpty();
         boolean haveCos = s.cosmetics && !player.isSpectator() && (!s.cosHead.isEmpty() || !s.cosFace.isEmpty() || !s.cosBack.isEmpty()

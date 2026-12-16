@@ -31,7 +31,7 @@ public final class LyricsService {
         static State of(String key, Status s, String reason) { return new State(key, s, Lyrics.EMPTY, List.of(), reason, ""); }
     }
 
-    private static final String UA = "TuneFlow/0.8.1 (Minecraft Fabric mod; https://github.com/harithdic-byte/TuneFlow)";
+    private static final String UA = "TuneFlow/0.8.2 (Minecraft Fabric mod; https://github.com/harithdic-byte/TuneFlow)";
     private static final long RETRY_MS = 15_000, NONE_TTL_MS = 24L * 3600_000L;
     private static final int DISK_MAX = 200;
     /** Two workers: a stale request can never hold up the new song's request (and it is cancelled anyway). */

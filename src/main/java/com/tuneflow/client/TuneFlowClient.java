@@ -78,6 +78,24 @@ public final class TuneFlowClient implements ClientModInitializer {
                     ctx.getSource().sendFeedback(Text.literal("TuneFlow sky lyrics: " + (s.skyLyrics ? "on" : "off")));
                     return 1;
                 })
+                .then(ClientCommandManager.literal("anchor").executes(ctx -> {
+                    com.tuneflow.client.render3d.LyricsWorld3D.reanchor();
+                    ctx.getSource().sendFeedback(Text.literal("TuneFlow lyrics: re-anchored in front of you (matters for 'World fixed')"));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("font").then(ClientCommandManager.argument("id", com.mojang.brigadier.arguments.StringArgumentType.greedyString()).executes(ctx -> {
+                    String id = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "id").trim();
+                    var L = TuneFlowRuntime.lyrics;
+                    if (!com.tuneflow.core.lyrics.LyricsText.validFontId(id)) {
+                        ctx.getSource().sendFeedback(Text.literal("TuneFlow: not a font id. Use namespace:name of a font defined by a resource pack (assets/<ns>/font/<name>.json)"));
+                        return 0;
+                    }
+                    L.fontCustom = id; L.fontCurrent = com.tuneflow.core.lyrics.LyricsConfig.FontFamily.CUSTOM; L.fontSecondary = com.tuneflow.core.lyrics.LyricsConfig.FontFamily.CUSTOM;
+                    com.tuneflow.client.render3d.LyricsGlyphs.clear();
+                    TuneFlowRuntime.markLyricsDirty();
+                    ctx.getSource().sendFeedback(Text.literal("TuneFlow lyrics font: " + id + " (falls back to the default font if the pack is not loaded)"));
+                    return 1;
+                })))
                 .then(ClientCommandManager.literal("hud").executes(ctx -> {
                     boolean on = TuneFlowRuntime.toggleLyricsManual();
                     ctx.getSource().sendFeedback(Text.literal("TuneFlow lyrics HUD manual show: " + (on ? "on" : "off") + " (used when 'Auto show' is off)"));

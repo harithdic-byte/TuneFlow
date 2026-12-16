@@ -14,13 +14,25 @@ import java.util.Properties;
  * saving is atomic, and each group can be reset on its own.
  */
 public final class LyricsConfig {
-    public static final int SCHEMA = 1;
+    public static final int SCHEMA = 2;
 
     public enum Place { BOTTOM, MIDDLE, TOP, CUSTOM }
     public enum Align { CENTER, LEFT, RIGHT }
     public enum Anim { KARAOKE, SLIDE, FADE, POP, MINIMAL }
     public enum Corner { SQUARE, ROUNDED, PILL }
-    public enum Group { ALL, POSITION, SIZE, LINES, COLORS, BACKGROUND, TEXT, ANIMATION, SYNC, BEHAVIOUR }
+    public enum Group { ALL, POSITION, SIZE, LINES, COLORS, BACKGROUND, TEXT, ANIMATION, SYNC, BEHAVIOUR,
+        WORLD, ROTATION, DEPTH, LAYOUT, FONT, EFFECTS, MOTION, BACKDROP3D }
+    public enum Render { WORLD_3D, HUD_2D }
+    public enum Follow { FOLLOW_VIEW, WORLD_FIXED }
+    public enum Billboard { FACE_CAMERA, YAW_ONLY, FIXED_WORLD }
+    public enum Layout { VERTICAL, HORIZONTAL, CINEMATIC, DEPTH_LAYERS, CIRCULAR, WAVE, CUSTOM }
+    public enum Motion { FLOATING, SMOOTH_RISE, SOFT_WAVE, CINEMATIC_DRIFT, ROTATION_3D, DEPTH_TRANSITION, FADE, SMOOTH_SCALE, GENTLE_BOUNCE, KARAOKE_MOTION, MINIMAL_3D, CUSTOM }
+    public enum Dir { UP, DOWN, LEFT, RIGHT }
+    public enum Spin { CLOCKWISE, COUNTER }
+    public enum FontFamily { DEFAULT, UNIFORM, ALT, ILLAGER, SANS, ROUNDED, HAND, CUSTOM }
+    public enum BgStyle { NONE, TRANSPARENT, SOFT, SLAB, CINEMATIC }
+    public enum Preset { FRONT, LOW, HIGH, LEFT_SIDE, RIGHT_SIDE, CINEMA, CUSTOM }
+    public enum SyncMode { PLAYBACK, ANTICIPATE }
 
     // ---- behaviour
     public boolean enabled = true;
@@ -75,10 +87,188 @@ public final class LyricsConfig {
     /** Milliseconds added to the playback position before choosing the line: positive = lyrics earlier, negative = later. */
     public int syncMs = 0;
 
+
+    // ================================================================= 0.8.2: floating 3D lyrics (world space)
+    public Render render = Render.WORLD_3D;
+    public boolean throughWalls = true;        // false: blocks can hide the text (depth-tested)
+    public boolean hideWithHud = true;         // F1 hides the lyrics too
+
+    // ---- world position
+    public Follow follow = Follow.FOLLOW_VIEW;
+    public Preset preset = Preset.FRONT;
+    public float followLag = 0.35f;            // 0 = rigid, 1 = slow soft follow
+    public float distance = 3.4f;              // blocks in front of the camera / of the anchor
+    public float hOffset = 0f, vOffset = -0.35f, depthOffset = 0f;
+    public float worldX = 0f, worldY = 0f, worldZ = 0f;   // WORLD_FIXED: offset from the anchor
+    public float nearLimit = 1.0f, farLimit = 40f;
+
+    // ---- rotation
+    public Billboard billboard = Billboard.FACE_CAMERA;
+    public float rotX = 0f, rotY = 0f, rotZ = 0f;
+    public float fixedYaw = 0f;
+    public float rotSpeed = 0f;                // continuous spin of the whole block (deg/s)
+    public Spin rotDir = Spin.CLOCKWISE;
+
+    // ---- 3D scale + depth
+    public float scale3d = 1.0f, depthScale = 0.0f, distanceScaling = 0.0f;
+    public float textDepth = 0.35f, depthSeparation = 0.35f, perspective = 1.0f, depthMove = 0.5f;
+
+    // ---- layout
+    public Layout layout = Layout.VERTICAL;
+    public Dir order = Dir.DOWN;               // where the NEXT lines appear relative to the current one
+    public float customDx = 0f, customDy = 0.45f, customDz = 0.25f, customYaw = 0f;
+
+    // ---- motion
+    public Motion motion = Motion.FLOATING;
+    public Dir motionDir = Dir.UP;
+    public float floatSpeed = 1f, floatHeight = 0.06f, swayAngle = 6f, intensity = 1f, smoothness = 0.7f;
+    public int transitionMs = 450;
+    public boolean freezeOnPause = true;
+    public float cFloat = 1f, cSway = 0f, cDepth = 0f, cPulse = 0f;   // CUSTOM motion mix
+
+    // ---- fonts
+    public FontFamily fontCurrent = FontFamily.DEFAULT, fontSecondary = FontFamily.DEFAULT;
+    public String fontCustom = "";             // a resource-pack font id such as "mypack:fancy" (used by FontFamily.CUSTOM)
+    public boolean italicCurrent = false, boldSecondary = false, italicSecondary = false;
+    public float fontScale = 1f, letterSpacing = 0f, wordSpacing = 0f;
+
+    // ---- extra colours + effects
+    public int gradientColor = 0xFF8FD8FF, outlineColor = 0xFFFF8FC1;
+    public float textOpacity = 1f, outlineOpacity = 0.9f, shadowOpacity = 0.7f;
+    public boolean gradientText = false, glow = false, softOutline = false, shadow3d = true, neon = false, cinematicHighlight = false, karaokeHighlight = true;
+
+    // ---- 3D backdrop
+    public BgStyle bgStyle = BgStyle.SOFT;
+    public float bgScale = 1f, bgDepth = 0.06f, bgRotation = 0f;
+    public boolean bgAnimate = false;
+
+    // ---- sync
+    public SyncMode syncMode = SyncMode.PLAYBACK;
+    public int leadMs = 120;                   // ANTICIPATE: lines start this much earlier so the motion lands on the beat
+
+    // ---- advanced
+    public int maxLayers = 4;                  // cap of extrusion layers (performance)
+    public float maxLinePx = 300f;             // wrap / shrink limit of one line (text pixels)
+    public boolean previewOrbit = true;        // the settings preview swings the camera so depth is visible
+
+    // reflection table for the 0.8.2 fields: name, min, max (numbers only), group
+    private record Spec(String name, double lo, double hi, Group g) {}
+    private static final java.util.List<Spec> SPECS = new java.util.ArrayList<>();
+    private static void n(String name, double lo, double hi, Group g) { SPECS.add(new Spec(name, lo, hi, g)); }
+    private static void o(String name, Group g) { SPECS.add(new Spec(name, 0, 0, g)); }   // boolean / enum / colour / string
+    static {
+        o("render", Group.BEHAVIOUR); o("throughWalls", Group.BEHAVIOUR); o("hideWithHud", Group.BEHAVIOUR);
+        o("follow", Group.WORLD); o("preset", Group.WORLD); n("followLag", 0, 1, Group.WORLD); n("distance", 1.2, 14, Group.WORLD);
+        n("hOffset", -4, 4, Group.WORLD); n("vOffset", -3, 3, Group.WORLD); n("depthOffset", -3, 6, Group.WORLD);
+        n("worldX", -8, 8, Group.WORLD); n("worldY", -8, 8, Group.WORLD); n("worldZ", -8, 8, Group.WORLD);
+        n("nearLimit", 0.3, 6, Group.WORLD); n("farLimit", 8, 96, Group.WORLD);
+        o("billboard", Group.ROTATION); n("rotX", -90, 90, Group.ROTATION); n("rotY", -90, 90, Group.ROTATION); n("rotZ", -45, 45, Group.ROTATION);
+        n("fixedYaw", -180, 180, Group.ROTATION); n("rotSpeed", 0, 90, Group.ROTATION); o("rotDir", Group.ROTATION);
+        n("scale3d", 0.3, 4, Group.DEPTH); n("depthScale", 0, 1, Group.DEPTH); n("distanceScaling", 0, 1, Group.DEPTH);
+        n("textDepth", 0, 1, Group.DEPTH); n("depthSeparation", 0, 2, Group.DEPTH); n("perspective", 0.3, 2, Group.DEPTH); n("depthMove", 0, 2, Group.DEPTH);
+        o("layout", Group.LAYOUT); o("order", Group.LAYOUT);
+        n("customDx", -2, 2, Group.LAYOUT); n("customDy", -2, 2, Group.LAYOUT); n("customDz", -2, 2, Group.LAYOUT); n("customYaw", -60, 60, Group.LAYOUT);
+        o("motion", Group.MOTION); o("motionDir", Group.MOTION);
+        n("floatSpeed", 0, 4, Group.MOTION); n("floatHeight", 0, 0.4, Group.MOTION); n("swayAngle", 0, 30, Group.MOTION);
+        n("intensity", 0, 2, Group.MOTION); n("smoothness", 0, 1, Group.MOTION); n("transitionMs", 0, 2000, Group.MOTION);
+        o("freezeOnPause", Group.MOTION); n("cFloat", 0, 1, Group.MOTION); n("cSway", 0, 1, Group.MOTION); n("cDepth", 0, 1, Group.MOTION); n("cPulse", 0, 1, Group.MOTION);
+        o("fontCurrent", Group.FONT); o("fontSecondary", Group.FONT); o("fontCustom", Group.FONT);
+        o("italicCurrent", Group.FONT); o("boldSecondary", Group.FONT); o("italicSecondary", Group.FONT);
+        n("fontScale", 0.5, 2, Group.FONT); n("letterSpacing", 0, 4, Group.FONT); n("wordSpacing", 0, 10, Group.FONT);
+        o("gradientColor", Group.EFFECTS); o("outlineColor", Group.EFFECTS);
+        n("textOpacity", 0.1, 1, Group.EFFECTS); n("outlineOpacity", 0, 1, Group.EFFECTS); n("shadowOpacity", 0, 1, Group.EFFECTS);
+        o("gradientText", Group.EFFECTS); o("glow", Group.EFFECTS); o("softOutline", Group.EFFECTS); o("shadow3d", Group.EFFECTS);
+        o("neon", Group.EFFECTS); o("cinematicHighlight", Group.EFFECTS); o("karaokeHighlight", Group.EFFECTS);
+        o("bgStyle", Group.BACKDROP3D); n("bgScale", 0.6, 2, Group.BACKDROP3D); n("bgDepth", 0, 0.3, Group.BACKDROP3D);
+        n("bgRotation", -30, 30, Group.BACKDROP3D); o("bgAnimate", Group.BACKDROP3D);
+        o("syncMode", Group.SYNC); n("leadMs", 0, 600, Group.SYNC);
+        n("maxLayers", 0, 6, Group.DEPTH); n("maxLinePx", 120, 700, Group.SIZE); o("previewOrbit", Group.BEHAVIOUR);
+    }
+
+    /** World-position presets: set the placement fields only. */
+    public void applyPreset(Preset p) {
+        preset = p;
+        switch (p) {
+            case FRONT -> { distance = 3.4f; hOffset = 0; vOffset = -0.35f; depthOffset = 0; rotY = 0; rotX = 0; }
+            case LOW -> { distance = 3.0f; hOffset = 0; vOffset = -1.15f; depthOffset = 0; rotX = -12; rotY = 0; }
+            case HIGH -> { distance = 3.8f; hOffset = 0; vOffset = 1.2f; depthOffset = 0; rotX = 10; rotY = 0; }
+            case LEFT_SIDE -> { distance = 3.6f; hOffset = -1.8f; vOffset = -0.2f; depthOffset = 0; rotY = 18; rotX = 0; }
+            case RIGHT_SIDE -> { distance = 3.6f; hOffset = 1.8f; vOffset = -0.2f; depthOffset = 0; rotY = -18; rotX = 0; }
+            case CINEMA -> { distance = 5.5f; hOffset = 0; vOffset = -0.6f; depthOffset = 0; rotX = 0; rotY = 0; layout = Layout.CINEMATIC; }
+            case CUSTOM -> { }
+        }
+    }
+
+    private void normalize3d() {
+        for (Spec sp : SPECS) {
+            try {
+                var f = LyricsConfig.class.getField(sp.name);
+                if (f.getType() == float.class) { float v = f.getFloat(this); f.setFloat(this, Float.isFinite(v) ? (float) Math.max(sp.lo, Math.min(sp.hi, v)) : (float) sp.lo); }
+                else if (f.getType() == int.class && sp.hi > sp.lo) f.setInt(this, (int) Math.max(sp.lo, Math.min(sp.hi, f.getInt(this))));
+                else if (f.getType() == String.class && f.get(this) == null) f.set(this, "");
+                else if (f.getType().isEnum() && f.get(this) == null) f.set(this, f.getType().getEnumConstants()[0]);
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException(sp.name, e); }
+        }
+        if (fontCustom.length() > 80) fontCustom = fontCustom.substring(0, 80);
+    }
+
+    /** The legacy groups also own a few 0.8.2 fields (render mode, sizes...). */
+    private void reset3dIfRelated(Group g) {
+        if (g == Group.ALL) { reset3d(Group.ALL); return; }
+        if (g == Group.BEHAVIOUR) reset3d(Group.BEHAVIOUR);
+        if (g == Group.SIZE) reset3d(Group.SIZE);
+    }
+
+    private void reset3d(Group g) {
+        LyricsConfig d = new LyricsConfig();
+        for (Spec sp : SPECS) {
+            if (g != Group.ALL && sp.g != g) continue;
+            try { var f = LyricsConfig.class.getField(sp.name); f.set(this, f.get(d)); }
+            catch (ReflectiveOperationException e) { throw new IllegalStateException(sp.name, e); }
+        }
+    }
+
+    private void read3d(Properties p) {
+        LyricsConfig d = new LyricsConfig();
+        for (Spec sp : SPECS) {
+            try {
+                var f = LyricsConfig.class.getField(sp.name);
+                String v = p.getProperty(sp.name);
+                Class<?> t = f.getType();
+                if (v == null) { f.set(this, f.get(d)); continue; }
+                v = v.trim();
+                try {
+                    if (t == float.class) f.setFloat(this, Float.parseFloat(v));
+                    else if (t == int.class) { if (sp.name.endsWith("Color")) f.setInt(this, 0xFF000000 | (int) (Long.parseLong(v.replace("#", ""), 16) & 0xFFFFFF)); else f.setInt(this, Integer.parseInt(v)); }
+                    else if (t == boolean.class) f.setBoolean(this, Boolean.parseBoolean(v));
+                    else if (t == String.class) f.set(this, v);
+                    else if (t.isEnum()) f.set(this, enumOf(t, v, f.get(d)));
+                } catch (NumberFormatException bad) { f.set(this, f.get(d)); }
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException(sp.name, e); }
+        }
+    }
+
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static Object enumOf(Class<?> t, String v, Object dflt) {
+        try { return Enum.valueOf((Class) t, v.toUpperCase()); } catch (IllegalArgumentException e) { return dflt; }
+    }
+
+    private void write3d(Properties p) {
+        for (Spec sp : SPECS) {
+            try {
+                var f = LyricsConfig.class.getField(sp.name);
+                Object v = f.get(this);
+                if (v instanceof Integer i && sp.name.endsWith("Color")) p.setProperty(sp.name, String.format("%06X", i & 0xFFFFFF));
+                else p.setProperty(sp.name, v instanceof Enum<?> en ? en.name() : String.valueOf(v));
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException(sp.name, e); }
+        }
+    }
+
     /** Why the last load fell back to defaults ("" when it did not). */
     public transient String loadNote = "";
 
     public void normalize() {
+        normalize3d();
         x = c(x, 0f, 1f); y = c(y, 0.04f, 0.98f); bottomMargin = c(bottomMargin, 40, 200);
         width = c(width, 0.25f, 0.95f);
         size = c(size, 0.6f, 3f); currentSize = c(currentSize, 0.6f, 2f); prevSize = c(prevSize, 0.4f, 1.6f); nextSize = c(nextSize, 0.4f, 1.6f);
@@ -116,8 +306,12 @@ public final class LyricsConfig {
             case TEXT -> { boldCurrent = d.boldCurrent; shadow = d.shadow; outline = d.outline; }
             case ANIMATION -> { animEnabled = d.animEnabled; anim = d.anim; animSpeed = d.animSpeed; animStrength = d.animStrength;
                 highlight = d.highlight; fadeInMs = d.fadeInMs; fadeOutMs = d.fadeOutMs; }
-            case SYNC -> syncMs = d.syncMs;
+            case SYNC -> { syncMs = d.syncMs; reset3d(Group.SYNC); }
+            default -> { }
         }
+        if (g == Group.ALL || g == Group.BEHAVIOUR || g == Group.POSITION || g == Group.SIZE || g == Group.ANIMATION || g == Group.COLORS || g == Group.TEXT || g == Group.LINES || g == Group.BACKGROUND) {
+            if (g != Group.SYNC) reset3dIfRelated(g);
+        } else reset3d(g);
         normalize();
     }
 
@@ -184,6 +378,7 @@ public final class LyricsConfig {
         animEnabled = b(p, "animEnabled", true); anim = e(p, "anim", Anim.KARAOKE); animSpeed = f(p, "animSpeed", 1f);
         animStrength = f(p, "animStrength", 1f); highlight = f(p, "highlight", 1f); fadeInMs = i(p, "fadeInMs", 250); fadeOutMs = i(p, "fadeOutMs", 250);
         syncMs = i(p, "syncMs", 0);
+        read3d(p);
         normalize();
     }
 
@@ -204,6 +399,7 @@ public final class LyricsConfig {
         pb(p, "animEnabled", animEnabled); p.setProperty("anim", anim.name()); pf(p, "animSpeed", animSpeed); pf(p, "animStrength", animStrength);
         pf(p, "highlight", highlight); pi(p, "fadeInMs", fadeInMs); pi(p, "fadeOutMs", fadeOutMs);
         pi(p, "syncMs", syncMs);
+        write3d(p);
     }
 
     // ---- helpers

@@ -500,25 +500,30 @@ public final class SettingsScreen extends Screen {
         c.fill(vsw / 2 - 91, vsh - 32, vsw / 2 - 10, vsh - 28, Argb.mulAlpha(0xFFB03030, 0.7f * oe));    // health bar stand-in
         long pos = (System.nanoTime() - demoStart) / 1_000_000L + 3000 + cfg.syncMs;
         try {
-            lyricsPreviewHud.draw(c, vsw, vsh, "demo", demoState, Math.floorMod(pos, 200_000L), cfg, s, accent(), dt);
+            if (cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D) {
+                c.fill(0, vsh * 3 / 5, vsw, vsh, Argb.mulAlpha(0xFF2C3B2A, 0.9f * oe));          // ground stand-in so depth reads
+                preview3d.draw(c, vsw, vsh, "demo", demoLyrics, Math.floorMod(pos, 200_000L), cfg, dt);
+            } else {
+                lyricsPreviewHud.draw(c, vsw, vsh, "demo", demoState, Math.floorMod(pos, 200_000L), cfg, s, accent(), dt);
+            }
         } finally {
             m.popMatrix();
             c.disableScissor();
         }
         int tx = bx + bw + 8;
         Ui.text(c, "LIVE PREVIEW", tx, y + 6, Argb.mulAlpha(accent(), oe), true);
-        Ui.text(c, "same renderer as the game", tx, y + 18, Argb.mulAlpha(0xFF8FA0B0, oe), false);
+        Ui.text(c, cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "3D scene, same math as game" : "2D HUD renderer", tx, y + 18, Argb.mulAlpha(0xFF8FA0B0, oe), false);
         Ui.text(c, "Sync: " + (cfg.syncMs > 0 ? "+" : "") + cfg.syncMs + " ms", tx, y + 34, Argb.mulAlpha(0xFFE4EDF4, oe), false);
         var st = LyricsService.state();
         Ui.text(c, "Now: " + Ui.fit(st.status().name().toLowerCase(), 110), tx, y + 46, Argb.mulAlpha(0xFFB8C6D3, oe), false);
-        Ui.text(c, "Drag the sliders below", tx, y + 66, Argb.mulAlpha(0xFF6B7B8C, oe), false);
+        Ui.text(c, cfg.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "projected; game uses GPU world pass" : "Drag the sliders below", tx, y + 66, Argb.mulAlpha(0xFF6B7B8C, oe), false);
     }
 
     private Row header(String text) { return new HeaderRow(text); }
 
     private Row color(String label, java.util.function.IntSupplier get, java.util.function.IntConsumer set) { return new ColorRow(label, get, set); }
 
-    private void lyricsRows(List<Row> r) {
+    private void hud2dRows(List<Row> r) {
         var L = TuneFlowRuntime.lyrics;
         r.add(header("Lyrics HUD"));
         r.add(toggle("Enable lyrics", () -> L.enabled, v -> L.enabled = v));
@@ -594,6 +599,255 @@ public final class SettingsScreen extends Screen {
         r.add(info("Note", () -> "only touches Lyrics, nothing else"));
     }
 
+    // ---------------------------------------------------------------- 0.8.2 Lyrics sections
+    private enum LSec {
+        GENERAL("General"), WORLD("3D Space"), MOTION("Motion"), FONTS("Fonts"), COLORS("Colors"),
+        BACKDROP("Backdrop"), LINES("Lines"), SYNC("Sync"), HUD2D("2D HUD"), ADVANCED("Advanced");
+        final String label; LSec(String l) { label = l; }
+    }
+    private LSec lsec = LSec.GENERAL;
+    private final LyricsPreview3D preview3d = new LyricsPreview3D();
+
+    private void lyricsRows(List<Row> r) {
+        r.add(new SectionRow());
+        switch (lsec) {
+            case GENERAL -> generalRows(r);
+            case WORLD -> worldRows(r);
+            case MOTION -> motionRows(r);
+            case FONTS -> fontRows(r);
+            case COLORS -> colorRows(r);
+            case BACKDROP -> backdropRows(r);
+            case LINES -> lineRows(r);
+            case SYNC -> syncRows(r);
+            case HUD2D -> hud2dRows(r);
+            case ADVANCED -> advancedRows(r);
+        }
+    }
+
+    private static String pct(float v) { return Math.round(v * 100) + "%"; }
+    private static String deg(float v) { return Math.round(v) + "\u00B0"; }
+    private static String blk(float v) { return String.format("%.2f", v); }
+    private void resetBtn(List<Row> r, String label, com.tuneflow.core.lyrics.LyricsConfig.Group g) { r.add(button(label, () -> { resetLyrics(g); rows = buildRows(tab); })); }
+
+    private void generalRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Lyrics"));
+        r.add(toggle("Enable lyrics", () -> L.enabled, v -> L.enabled = v));
+        r.add(choice("Rendering", com.tuneflow.core.lyrics.LyricsConfig.Render.values(), () -> L.render, v -> L.render = v));
+        r.add(info("3D renderer", () -> com.tuneflow.client.render3d.LyricsWorld3D.failed ? "OFF (error) - 2D fallback" : (L.render == com.tuneflow.core.lyrics.LyricsConfig.Render.WORLD_3D ? "world space" : "2D HUD selected")));
+        r.add(toggle("Auto show when music starts", () -> L.autoShow, v -> L.autoShow = v));
+        r.add(toggle("Hide when no track", () -> L.hideWhenNoTrack, v -> L.hideWhenNoTrack = v));
+        r.add(toggle("Show while paused", () -> L.showWhenPaused, v -> L.showWhenPaused = v));
+        r.add(toggle("Hide with F1 (hide HUD)", () -> L.hideWithHud, v -> L.hideWithHud = v));
+        r.add(toggle("Visible through walls", () -> L.throughWalls, v -> L.throughWalls = v));
+        r.add(toggle("Show unsynced lyrics (2D, labelled)", () -> L.allowPlain, v -> L.allowPlain = v));
+        r.add(button("Show / hide now (manual)", () -> TuneFlowRuntime.toggleLyricsManual()));
+        r.add(header("Placement"));
+        r.add(choice("World preset", com.tuneflow.core.lyrics.LyricsConfig.Preset.values(), () -> L.preset, v -> { L.applyPreset(v); }));
+        r.add(choice("Follow", com.tuneflow.core.lyrics.LyricsConfig.Follow.values(), () -> L.follow, v -> { L.follow = v; com.tuneflow.client.render3d.LyricsWorld3D.reanchor(); preview3d.reanchor(); }));
+        r.add(button("Re-anchor here (world fixed)", () -> { com.tuneflow.client.render3d.LyricsWorld3D.reanchor(); preview3d.reanchor(); }));
+        r.add(info("Tip", () -> "Follow = floats in front of you; World fixed stays where placed"));
+        resetBtn(r, "Reset ALL lyrics settings", com.tuneflow.core.lyrics.LyricsConfig.Group.ALL);
+    }
+
+    private void worldRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("World position"));
+        r.add(slider("Distance from camera", 1.2f, 14f, 0.1f, () -> L.distance, v -> L.distance = v, v -> blk(v) + " blocks"));
+        r.add(slider("Horizontal offset", -4f, 4f, 0.05f, () -> L.hOffset, v -> { L.hOffset = v; L.preset = com.tuneflow.core.lyrics.LyricsConfig.Preset.CUSTOM; }, v -> blk(v)));
+        r.add(slider("Vertical offset", -3f, 3f, 0.05f, () -> L.vOffset, v -> { L.vOffset = v; L.preset = com.tuneflow.core.lyrics.LyricsConfig.Preset.CUSTOM; }, v -> blk(v)));
+        r.add(slider("Depth offset", -3f, 6f, 0.1f, () -> L.depthOffset, v -> L.depthOffset = v, v -> blk(v)));
+        r.add(slider("X position (world fixed)", -8f, 8f, 0.1f, () -> L.worldX, v -> L.worldX = v, v -> blk(v)));
+        r.add(slider("Y position (world fixed)", -8f, 8f, 0.1f, () -> L.worldY, v -> L.worldY = v, v -> blk(v)));
+        r.add(slider("Z position (world fixed)", -8f, 8f, 0.1f, () -> L.worldZ, v -> L.worldZ = v, v -> blk(v)));
+        r.add(slider("Camera follow softness", 0f, 1f, 0.05f, () -> L.followLag, v -> L.followLag = v, v -> v < 0.01f ? "rigid" : pct(v)));
+        r.add(slider("Near limit", 0.3f, 6f, 0.1f, () -> L.nearLimit, v -> L.nearLimit = v, v -> blk(v)));
+        r.add(slider("Far limit", 8f, 96f, 1f, () -> L.farLimit, v -> L.farLimit = v, v -> Math.round(v) + " blocks"));
+        resetBtn(r, "Reset position", com.tuneflow.core.lyrics.LyricsConfig.Group.WORLD);
+        r.add(header("3D rotation"));
+        r.add(choice("Billboard mode", com.tuneflow.core.lyrics.LyricsConfig.Billboard.values(), () -> L.billboard, v -> L.billboard = v));
+        r.add(slider("X rotation (tilt)", -90f, 90f, 1f, () -> L.rotX, v -> L.rotX = v, v -> deg(v)));
+        r.add(slider("Y rotation (turn)", -90f, 90f, 1f, () -> L.rotY, v -> L.rotY = v, v -> deg(v)));
+        r.add(slider("Z rotation (roll)", -45f, 45f, 1f, () -> L.rotZ, v -> L.rotZ = v, v -> deg(v)));
+        r.add(slider("Fixed world yaw", -180f, 180f, 1f, () -> L.fixedYaw, v -> L.fixedYaw = v, v -> deg(v)));
+        r.add(slider("Rotation speed", 0f, 90f, 1f, () -> L.rotSpeed, v -> L.rotSpeed = v, v -> Math.round(v) + " deg/s"));
+        r.add(choice("Rotation direction", com.tuneflow.core.lyrics.LyricsConfig.Spin.values(), () -> L.rotDir, v -> L.rotDir = v));
+        resetBtn(r, "Reset rotation", com.tuneflow.core.lyrics.LyricsConfig.Group.ROTATION);
+        r.add(header("3D scale"));
+        r.add(slider("Overall 3D scale", 0.3f, 4f, 0.05f, () -> L.scale3d, v -> L.scale3d = v, v -> pct(v)));
+        r.add(slider("Current line scale", 0.6f, 2f, 0.05f, () -> L.currentSize, v -> L.currentSize = v, v -> pct(v)));
+        r.add(slider("Previous line scale", 0.4f, 1.6f, 0.05f, () -> L.prevSize, v -> L.prevSize = v, v -> pct(v)));
+        r.add(slider("Next line scale", 0.4f, 1.6f, 0.05f, () -> L.nextSize, v -> L.nextSize = v, v -> pct(v)));
+        r.add(slider("Depth scale (far lines shrink)", 0f, 1f, 0.05f, () -> L.depthScale, v -> L.depthScale = v, v -> pct(v)));
+        r.add(slider("Distance scaling", 0f, 1f, 0.05f, () -> L.distanceScaling, v -> L.distanceScaling = v, v -> v < 0.01f ? "world size" : (v > 0.99f ? "constant on screen" : pct(v))));
+        r.add(header("Depth"));
+        r.add(slider("Text depth (thickness)", 0f, 1f, 0.05f, () -> L.textDepth, v -> L.textDepth = v, v -> pct(v)));
+        r.add(slider("Depth separation (lines)", 0f, 2f, 0.05f, () -> L.depthSeparation, v -> L.depthSeparation = v, v -> blk(v)));
+        r.add(slider("Perspective strength", 0.3f, 2f, 0.05f, () -> L.perspective, v -> L.perspective = v, v -> pct(v)));
+        r.add(slider("Depth movement", 0f, 2f, 0.05f, () -> L.depthMove, v -> L.depthMove = v, v -> pct(v)));
+        r.add(slider("Max thickness layers", 0f, 6f, 1f, () -> (float) L.maxLayers, v -> L.maxLayers = Math.round(v), v -> Math.round(v) + ""));
+        resetBtn(r, "Reset depth and scale", com.tuneflow.core.lyrics.LyricsConfig.Group.DEPTH);
+    }
+
+    private void motionRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Floating animation"));
+        r.add(toggle("Enable animation", () -> L.animEnabled, v -> L.animEnabled = v));
+        r.add(choice("Style", com.tuneflow.core.lyrics.LyricsConfig.Motion.values(), () -> L.motion, v -> L.motion = v));
+        r.add(choice("Direction", com.tuneflow.core.lyrics.LyricsConfig.Dir.values(), () -> L.motionDir, v -> L.motionDir = v));
+        r.add(slider("Animation speed", 0f, 3f, 0.1f, () -> L.animSpeed, v -> L.animSpeed = v, v -> String.format("%.1fx", v)));
+        r.add(slider("Floating speed", 0f, 4f, 0.1f, () -> L.floatSpeed, v -> L.floatSpeed = v, v -> String.format("%.1fx", v)));
+        r.add(slider("Floating height", 0f, 0.4f, 0.01f, () -> L.floatHeight, v -> L.floatHeight = v, v -> blk(v)));
+        r.add(slider("Rotation angle (sway)", 0f, 30f, 1f, () -> L.swayAngle, v -> L.swayAngle = v, v -> deg(v)));
+        r.add(slider("Movement intensity", 0f, 2f, 0.05f, () -> L.intensity, v -> L.intensity = v, v -> pct(v)));
+        r.add(slider("Smoothness", 0f, 1f, 0.05f, () -> L.smoothness, v -> L.smoothness = v, v -> pct(v)));
+        r.add(slider("Transition duration", 0f, 2000f, 50f, () -> (float) L.transitionMs, v -> L.transitionMs = Math.round(v), v -> Math.round(v) + " ms"));
+        r.add(toggle("Freeze motion while paused", () -> L.freezeOnPause, v -> L.freezeOnPause = v));
+        r.add(header("Custom style mix (used by Style = Custom)"));
+        r.add(slider("Float", 0f, 1f, 0.05f, () -> L.cFloat, v -> L.cFloat = v, v -> pct(v)));
+        r.add(slider("Sway", 0f, 1f, 0.05f, () -> L.cSway, v -> L.cSway = v, v -> pct(v)));
+        r.add(slider("Depth drift", 0f, 1f, 0.05f, () -> L.cDepth, v -> L.cDepth = v, v -> pct(v)));
+        r.add(slider("Beat pulse", 0f, 1f, 0.05f, () -> L.cPulse, v -> L.cPulse = v, v -> pct(v)));
+        r.add(info("2D HUD fades", () -> "Fade in/out sliders live in '2D HUD'"));
+        resetBtn(r, "Reset motion", com.tuneflow.core.lyrics.LyricsConfig.Group.MOTION);
+    }
+
+    private void fontRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Current line"));
+        r.add(choice("Font", com.tuneflow.core.lyrics.LyricsConfig.FontFamily.values(), () -> L.fontCurrent, v -> L.fontCurrent = v));
+        r.add(toggle("Bold", () -> L.boldCurrent, v -> L.boldCurrent = v));
+        r.add(toggle("Italic", () -> L.italicCurrent, v -> L.italicCurrent = v));
+        r.add(header("Other lines"));
+        r.add(choice("Font", com.tuneflow.core.lyrics.LyricsConfig.FontFamily.values(), () -> L.fontSecondary, v -> L.fontSecondary = v));
+        r.add(toggle("Bold", () -> L.boldSecondary, v -> L.boldSecondary = v));
+        r.add(toggle("Italic", () -> L.italicSecondary, v -> L.italicSecondary = v));
+        r.add(header("Size and spacing"));
+        r.add(slider("Font scale", 0.5f, 2f, 0.05f, () -> L.fontScale, v -> L.fontScale = v, v -> pct(v)));
+        r.add(slider("Letter spacing", 0f, 4f, 0.25f, () -> L.letterSpacing, v -> L.letterSpacing = v, v -> v < 0.01f ? "normal" : blk(v) + " px"));
+        r.add(slider("Word spacing", 0f, 10f, 0.5f, () -> L.wordSpacing, v -> L.wordSpacing = v, v -> v < 0.01f ? "normal" : blk(v) + " px"));
+        r.add(slider("Line spacing", 0.6f, 2f, 0.05f, () -> L.lineSpacing, v -> L.lineSpacing = v, v -> String.format("%.2fx", v)));
+        r.add(slider("Max line width", 120f, 700f, 10f, () -> L.maxLinePx, v -> L.maxLinePx = v, v -> Math.round(v) + " px"));
+        r.add(header("Outline and shadow"));
+        r.add(toggle("Text outline", () -> L.outline, v -> L.outline = v));
+        r.add(toggle("Soft outline", () -> L.softOutline, v -> L.softOutline = v));
+        r.add(toggle("Text shadow", () -> L.shadow, v -> L.shadow = v));
+        r.add(toggle("3D shadow (thickness)", () -> L.shadow3d, v -> L.shadow3d = v));
+        r.add(header("About fonts"));
+        r.add(info("Bundled", () -> "Sans (Roboto), Rounded (Fredoka), Hand (Amatic)"));
+        r.add(info("Vanilla", () -> "Default, Uniform, Alt (runic), Illager"));
+        r.add(info("Custom font", () -> L.fontCustom.isEmpty() ? "/tuneflow lyrics font <ns:name>" : Ui.fit(L.fontCustom, 150)));
+        r.add(info("Weight", () -> "Regular / Bold only (Minecraft limit)"));
+        r.add(info("Smoothing", () -> "fixed by Minecraft (TTF oversample x4)"));
+        r.add(info("Arabic", () -> "shaped + RTL here; glyphs come from the font"));
+        resetBtn(r, "Reset fonts", com.tuneflow.core.lyrics.LyricsConfig.Group.FONT);
+    }
+
+    private void colorRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Colours"));
+        r.add(color("Current line", () -> L.currentColor, v -> L.currentColor = v));
+        r.add(color("Previous lines", () -> L.prevColor, v -> L.prevColor = v));
+        r.add(color("Next lines", () -> L.nextColor, v -> L.nextColor = v));
+        r.add(color("Highlight", () -> L.highlightColor, v -> L.highlightColor = v));
+        r.add(color("Outline", () -> L.outlineColor, v -> L.outlineColor = v));
+        r.add(color("Shadow", () -> L.shadowColor, v -> L.shadowColor = v));
+        r.add(color("Gradient end", () -> L.gradientColor, v -> L.gradientColor = v));
+        r.add(color("Background", () -> L.bgColor, v -> L.bgColor = v));
+        r.add(header("Opacity"));
+        r.add(slider("Overall", 0.1f, 1f, 0.05f, () -> L.opacity, v -> L.opacity = v, v -> pct(v)));
+        r.add(slider("Text", 0.1f, 1f, 0.05f, () -> L.textOpacity, v -> L.textOpacity = v, v -> pct(v)));
+        r.add(slider("Current line", 0.1f, 1f, 0.05f, () -> L.currentOpacity, v -> L.currentOpacity = v, v -> pct(v)));
+        r.add(slider("Previous lines", 0f, 1f, 0.05f, () -> L.prevOpacity, v -> L.prevOpacity = v, v -> pct(v)));
+        r.add(slider("Next lines", 0f, 1f, 0.05f, () -> L.nextOpacity, v -> L.nextOpacity = v, v -> pct(v)));
+        r.add(slider("Outline", 0f, 1f, 0.05f, () -> L.outlineOpacity, v -> L.outlineOpacity = v, v -> pct(v)));
+        r.add(slider("Shadow", 0f, 1f, 0.05f, () -> L.shadowOpacity, v -> L.shadowOpacity = v, v -> pct(v)));
+        r.add(header("Effects (all cheap: a few extra text passes, nothing per pixel)"));
+        r.add(toggle("Karaoke highlight (wipe)", () -> L.karaokeHighlight, v -> L.karaokeHighlight = v));
+        r.add(toggle("Gradient text", () -> L.gradientText, v -> L.gradientText = v));
+        r.add(toggle("Glow", () -> L.glow, v -> L.glow = v));
+        r.add(toggle("Neon style", () -> L.neon, v -> L.neon = v));
+        r.add(toggle("Cinematic highlight", () -> L.cinematicHighlight, v -> L.cinematicHighlight = v));
+        resetBtn(r, "Reset colours and effects", com.tuneflow.core.lyrics.LyricsConfig.Group.EFFECTS);
+        r.add(button("Reset base colours", () -> { resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.COLORS); rows = buildRows(tab); }));
+    }
+
+    private void backdropRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Backdrop behind the current line"));
+        r.add(toggle("Enable background", () -> L.bgEnabled, v -> L.bgEnabled = v));
+        r.add(choice("Style", com.tuneflow.core.lyrics.LyricsConfig.BgStyle.values(), () -> L.bgStyle, v -> L.bgStyle = v));
+        r.add(color("Colour", () -> L.bgColor, v -> L.bgColor = v));
+        r.add(slider("Opacity", 0f, 1f, 0.05f, () -> L.bgOpacity, v -> L.bgOpacity = v, v -> pct(v)));
+        r.add(slider("Scale", 0.6f, 2f, 0.05f, () -> L.bgScale, v -> L.bgScale = v, v -> pct(v)));
+        r.add(slider("Padding", 0f, 24f, 1f, () -> (float) L.bgPadding, v -> L.bgPadding = Math.round(v), v -> Math.round(v) + " px"));
+        r.add(slider("Depth (slab thickness)", 0f, 0.3f, 0.01f, () -> L.bgDepth, v -> L.bgDepth = v, v -> blk(v)));
+        r.add(slider("Rotation", -30f, 30f, 1f, () -> L.bgRotation, v -> L.bgRotation = v, v -> deg(v)));
+        r.add(toggle("Animate (breathe + sway)", () -> L.bgAnimate, v -> L.bgAnimate = v));
+        r.add(info("Note", () -> "Transparent / Soft / Slab (real box) / Cinematic bars"));
+        resetBtn(r, "Reset backdrop", com.tuneflow.core.lyrics.LyricsConfig.Group.BACKDROP3D);
+    }
+
+    private void lineRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Layout around the current line"));
+        r.add(choice("Layout", com.tuneflow.core.lyrics.LyricsConfig.Layout.values(), () -> L.layout, v -> L.layout = v));
+        r.add(choice("Next lines appear", com.tuneflow.core.lyrics.LyricsConfig.Dir.values(), () -> L.order, v -> L.order = v));
+        r.add(slider("Previous lines", 0, 3, 1, () -> (float) L.prevLines, v -> L.prevLines = Math.round(v), v -> Math.round(v) + ""));
+        r.add(slider("Next lines", 0, 3, 1, () -> (float) L.nextLines, v -> L.nextLines = Math.round(v), v -> Math.round(v) + ""));
+        r.add(slider("Line spacing", 0.6f, 2f, 0.05f, () -> L.lineSpacing, v -> L.lineSpacing = v, v -> String.format("%.2fx", v)));
+        r.add(slider("Fade of previous", 0f, 1f, 0.05f, () -> L.prevFade, v -> L.prevFade = v, v -> pct(v)));
+        r.add(slider("Fade of next", 0f, 1f, 0.05f, () -> L.nextFade, v -> L.nextFade = v, v -> pct(v)));
+        r.add(slider("Previous opacity", 0f, 1f, 0.05f, () -> L.prevOpacity, v -> L.prevOpacity = v, v -> pct(v)));
+        r.add(slider("Next opacity", 0f, 1f, 0.05f, () -> L.nextOpacity, v -> L.nextOpacity = v, v -> pct(v)));
+        r.add(header("Custom layout (Layout = Custom)"));
+        r.add(slider("Step right", -2f, 2f, 0.05f, () -> L.customDx, v -> L.customDx = v, v -> blk(v)));
+        r.add(slider("Step down", -2f, 2f, 0.05f, () -> L.customDy, v -> L.customDy = v, v -> blk(v)));
+        r.add(slider("Step deeper", -2f, 2f, 0.05f, () -> L.customDz, v -> L.customDz = v, v -> blk(v)));
+        r.add(slider("Turn per line", -60f, 60f, 1f, () -> L.customYaw, v -> L.customYaw = v, v -> deg(v)));
+        resetBtn(r, "Reset layout", com.tuneflow.core.lyrics.LyricsConfig.Group.LAYOUT);
+    }
+
+    private void advancedRows(List<Row> r) {
+        var L = TuneFlowRuntime.lyrics;
+        r.add(header("Preview"));
+        r.add(toggle("Preview camera sway (shows depth)", () -> L.previewOrbit, v -> L.previewOrbit = v));
+        r.add(header("Renderer status"));
+        r.add(info("Lines drawn", () -> com.tuneflow.client.render3d.LyricsWorld3D.lastItems + " (" + com.tuneflow.client.render3d.LyricsWorld3D.lastSubmits + " submits)"));
+        r.add(info("Last error", () -> { String e = com.tuneflow.client.render3d.LyricsWorld3D.lastError; return e.isEmpty() ? "none" : Ui.fit(e, 160); }));
+        r.add(button("Re-enable 3D renderer", () -> { com.tuneflow.client.render3d.LyricsWorld3D.failed = false; com.tuneflow.client.render3d.LyricsWorld3D.reset(); }));
+        r.add(header("Source"));
+        r.add(info("Provider", () -> "LRCLIB (online, free, no key)"));
+        r.add(info("Timing", () -> "per line (no word timing available)"));
+        r.add(info("Status", () -> { var ls = LyricsService.state(); return Ui.fit(ls.status().name().toLowerCase() + (ls.reason() == null || ls.reason().isEmpty() ? "" : " (" + ls.reason() + ")"), 175); }));
+        r.add(toggle("Cache lyrics on disk", () -> L.cacheOnDisk, v -> L.cacheOnDisk = v));
+        r.add(header("Reset"));
+        resetBtn(r, "Reset ALL lyrics settings", com.tuneflow.core.lyrics.LyricsConfig.Group.ALL);
+    }
+
+    /** Chip bar to jump between the Lyrics sections (two rows, touch-sized). */
+    private final class SectionRow extends Row {
+        SectionRow() { h = 38; }
+        @Override void draw(DrawContext c, int x, int y, int w, float a, float dt, int acc) {
+            LSec[] v = LSec.values();
+            int per = (v.length + 1) / 2, bw = (w - (per - 1) * 3) / per;
+            for (int i = 0; i < v.length; i++) {
+                int bx = x + (i % per) * (bw + 3), by = y + (i / per) * 19;
+                boolean on = v[i] == lsec;
+                Ui.roundRect(c, bx, by, bw, 17, 3, Argb.mulAlpha(on ? acc : 0xFF2A3644, (on ? 0.55f : 0.45f) * a));
+                Ui.textCentered(c, Ui.fit(v[i].label, bw - 4), bx + bw / 2, by + 4, Argb.mulAlpha(on ? 0xFFFFFFFF : 0xFFB8C6D3, a), false);
+            }
+        }
+        @Override boolean click(double lx, double ly, int x, int y, int w) {
+            LSec[] v = LSec.values();
+            int per = (v.length + 1) / 2, bw = (w - (per - 1) * 3) / per;
+            int col = Math.min(per - 1, Math.max(0, (int) ((lx - x) / (bw + 3)))), row = ly - y >= 19 ? 1 : 0;
+            int i = row * per + col;
+            if (i < v.length && v[i] != lsec) { lsec = v[i]; rows = buildRows(tab); scroll = 0; scrollTarget = 0; }
+            return true;
+        }
+    }
+
     private void syncRows(List<Row> r) {
         var L = TuneFlowRuntime.lyrics;
         r.add(header("Lyrics sync offset"));
@@ -602,9 +856,12 @@ public final class SettingsScreen extends Screen {
             new Runnable[] { () -> L.syncMs -= 100, () -> L.syncMs -= 10, () -> L.syncMs += 10, () -> L.syncMs += 100 }));
         r.add(button("Reset offset to 0", () -> resetLyrics(com.tuneflow.core.lyrics.LyricsConfig.Group.SYNC)));
         r.add(info("Meaning", () -> "+ = lyrics earlier, - = later"));
+        r.add(choice("Sync mode", com.tuneflow.core.lyrics.LyricsConfig.SyncMode.values(), () -> L.syncMode, v -> L.syncMode = v));
+        r.add(slider("Anticipate by", 0f, 600f, 10f, () -> (float) L.leadMs, v -> L.leadMs = Math.round(v), v -> Math.round(v) + " ms"));
+        r.add(info("Anticipate", () -> "lines start early so motion lands on the beat"));
         r.add(info("Does not affect", () -> "the Spotify connection"));
         r.add(header("Playback clock"));
-        r.add(info("Source", () -> "companion position + local monotonic clock"));
+        r.add(info("Timing source", () -> "Android MediaSession position (companion), re-based on every update"));
         r.add(info("Position", () -> { long p = TuneFlowRuntime.positionMs(); return (p / 60000) + ":" + String.format("%02d", (p / 1000) % 60) + "." + String.format("%03d", p % 1000); }));
         r.add(info("State", () -> TuneFlowRuntime.LINK.play().name().toLowerCase()));
         r.add(info("Re-calibrated by", () -> "every companion update (seek, pause, track)"));
