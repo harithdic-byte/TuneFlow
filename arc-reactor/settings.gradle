@@ -1,2 +1,2 @@
-pluginManagement { repositories { maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() } }
+pluginManagement { repositories { maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }; maven { url = 'https://maven.aliyun.com/repository/central' }; maven { url = 'https://maven.fabricmc.net/' }; gradlePluginPortal(); mavenCentral() } }
 rootProject.name = 'HarithArcReactor'
